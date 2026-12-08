@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Receptionist — test call</title>
+  <style>
+    :root {
+      --bg: #f6f6f3; --panel: #ffffff; --ink: #1d1d1b; --quiet: #6b6b66; --line: #e3e2dc;
+      --accent: #2f6fd6; --good: #1f8a4c; --warn: #b7791f; --bad: #c0392b;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --quiet: #9b9a94; --line: #34332f; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); }
+    main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; display: grid; gap: 16px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    h1 { font-size: 20px; margin: 0; }
+    .sub { color: var(--quiet); font-size: 13px; margin-top: 4px; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+    button { font: inherit; border-radius: 999px; border: 1px solid var(--line); padding: 10px 18px; cursor: pointer; background: var(--panel); color: var(--ink); }
+    button.primary { background: var(--accent); color: white; border-color: var(--accent); font-weight: 600; }
+    button.danger { background: var(--bad); color: white; border-color: var(--bad); font-weight: 600; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .pill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--quiet); }
+    .pill[data-state="listening"] .dot { background: var(--good); }
+    .pill[data-state="thinking"] .dot { background: var(--warn); }
+    .pill[data-state="speaking"] .dot { background: var(--accent); }
+    .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .meter { width: 120px; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+    .meter > div { height: 100%; width: 0; background: var(--good); transition: width 60ms linear; }
+    #log { display: grid; gap: 10px; max-height: 420px; overflow-y: auto; }
+    .msg { max-width: 80%; padding: 10px 14px; border-radius: 14px; line-height: 1.4; font-size: 15px; }
+    .msg.user { justify-self: end; background: var(--accent); color: white; border-bottom-right-radius: 4px; }
+    .msg.agent { justify-self: start; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+    .msg.interim { opacity: 0.6; font-style: italic; }
+    .msg .cut { color: var(--quiet); text-decoration: line-through; }
+    .msg.system { justify-self: center; color: var(--quiet); font-size: 13px; }
+    .msg.error { justify-self: center; color: var(--bad); font-size: 13px; }
+    form { display: flex; gap: 8px; }
+    input[type="text"] { flex: 1; font: inherit; padding: 10px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th { color: var(--quiet); font-weight: 500; }
+    .tip { color: var(--quiet); font-size: 13px; line-height: 1.5; }
+    h2 { font-size: 14px; margin: 0 0 10px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1 id="title">Receptionist test call</h1>
+        <div class="sub" id="providers">Not connected</div>
+      </div>
+      <div class="pill" id="state" data-state="idle"><span class="dot"></span><span id="state-text">idle</span></div>
+    </header>
+
+    <section class="panel controls">
+      <button class="primary" id="call">Start call</button>
+      <div class="meter" title="Microphone level"><div id="level"></div></div>
+      <span class="tip">Use headphones so the agent does not hear itself.</span>
+    </section>
+
+    <section class="panel">
+      <div id="log"></div>
+      <form id="text-form" style="margin-top: 12px">
+        <input type="text" id="text" placeholder="Or type a message (works during a call)" autocomplete="off" disabled />
+        <button type="submit" id="send" disabled>Send</button>
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2>Latency per turn (ms)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Turn</th><th>Kind</th><th>LLM first token</th><th>First sentence</th><th>TTS first audio</th>
+            <th>Server first audio</th><th>Heard after</th><th>Audio</th>
+          </tr>
+        </thead>
+        <tbody id="metrics"></tbody>
+      </table>
+      <p class="tip">
+        Columns are measured from the moment the end of your turn was detected.
+        "Heard after" is what you experienced in the browser, including network and audio buffering.
+        It does not include the silence the speech recogniser waits for before deciding you finished (about 300 ms by default).
+      </p>
+    </section>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
