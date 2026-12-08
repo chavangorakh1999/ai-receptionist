@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 
+/** One line for every language, or a natural version per language: { en: "...", hi: "..." }. */
+const localizedText = z.union([z.string().min(1), z.record(z.string(), z.string().min(1))]);
+
 const BusinessSchema = z.object({
   version: z.literal(1),
   business: z.object({
@@ -18,7 +21,10 @@ const BusinessSchema = z.object({
     name: z.string().default("the receptionist"),
     languages: z.array(z.string()).min(1).default(["en"]),
     tone: z.string().default("warm, concise, professional"),
-    greeting: z.string().min(1),
+    /** Spoken first, in the first language (the caller's language isn't known yet). */
+    greeting: localizedText,
+    /** Used for gendered grammar in languages like Hindi ("बताती हूँ" vs "बताता हूँ"). */
+    gender: z.enum(["female", "male"]).optional(),
     disclose_ai: z.boolean().default(true),
     goals: z.array(z.string()).default([]),
     never: z.array(z.string()).default([]),
@@ -33,22 +39,27 @@ const BusinessSchema = z.object({
       barge_in_min_words: z.number().int().min(1).default(2),
       /** Silence after the agent finishes before a reprompt, in ms. */
       silence_reprompt_ms: z.number().int().min(2000).default(9000),
-      reprompt: z.string().default("Are you still there?"),
-      goodbye: z.string().default("I'll hang up now. Please call again any time. Goodbye!"),
+      reprompt: localizedText.default("Are you still there?"),
+      goodbye: localizedText.default("I'll hang up now. Please call again any time. Goodbye!"),
       /** Spoken when the agent cannot produce a reply (LLM error or timeout). */
-      error_reply: z.string().default("Sorry, I'm having a little trouble right now. Could you please say that again?"),
+      error_reply: localizedText.default("Sorry, I'm having a little trouble right now. Could you please say that again?"),
       /**
        * Short thinking sounds played when a reply isn't ready after `thinking_filler_ms`,
        * the way a person says "hmm" before answering. Never used two replies in a row.
        */
-      thinking_fillers: z.array(z.string().min(1)).default(["Hmm…", "Umm…", "Mm…"]),
+      thinking_fillers: z
+        .union([z.array(z.string().min(1)), z.record(z.string(), z.array(z.string().min(1)))])
+        .default({ en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "एक सेकंड…"] }),
       /** Wait this long (ms) for the reply before playing a thinking sound. 0 turns them off. */
       thinking_filler_ms: z.number().int().min(0).default(700),
+      /**
+       * "complete": wait for the whole reply, then speak it in one go (one consistent tone and language).
+       * "stream": start speaking after the first sentence (lower latency).
+       */
+      reply_mode: z.enum(["complete", "stream"]).default("complete"),
       /** Longest a call may last, in seconds. At the limit the agent finishes its sentence, says time_limit_message and hangs up. */
       max_call_seconds: z.number().int().min(30).default(300),
-      time_limit_message: z
-        .string()
-        .default("I'm sorry, I have to wrap up this call now. If you need anything else, please call us back. Bye!"),
+      time_limit_message: localizedText.default("I'm sorry, I have to wrap up this call now. If you need anything else, please call us back. Bye!"),
     })
     .default({
       stt_language: "auto",
@@ -57,8 +68,9 @@ const BusinessSchema = z.object({
       reprompt: "Are you still there?",
       goodbye: "I'll hang up now. Please call again any time. Goodbye!",
       error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?",
-      thinking_fillers: ["Hmm…", "Umm…", "Mm…"],
+      thinking_fillers: { en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "एक सेकंड…"] },
       thinking_filler_ms: 700,
+      reply_mode: "complete",
       max_call_seconds: 300,
       time_limit_message: "I'm sorry, I have to wrap up this call now. If you need anything else, please call us back. Bye!",
     }),
@@ -93,7 +105,7 @@ export function sttLanguage(config: BusinessConfig): string {
   return config.agent.languages.length > 1 ? "multi" : (config.agent.languages[0] ?? "en");
 }
 
-const LANGUAGE_NAMES: Record<string, string> = {
+export const LANGUAGE_NAMES: Record<string, string> = {
   en: "English",
   hi: "Hindi",
   mr: "Marathi",
@@ -132,7 +144,7 @@ export function buildVoiceSystemPrompt(config: BusinessConfig, now: Date = new D
     "You sound like a friendly, relaxed front-desk person on the phone, not a chatbot or an email.",
     "- Keep it short: usually one sentence, two at most. Callers can always ask for more.",
     "- Talk casually: use contractions (I'm, you'll, that's), simple everyday words and short phrases.",
-    "- Start most replies with a small natural reaction that fits: \"Sure,\", \"Oh okay,\", \"Got it,\", \"Ah, right,\", \"Oh no, sorry to hear that.\" Vary it; don't use the same one twice in a row.",
+    "- Start most replies with a small natural reaction in the caller's language that fits the moment. Vary it; don't use the same one twice in a row.",
     "- Now and then, not every turn, you may use a light filler like \"um\" or \"so\" where a person would pause to think. Never more than one per reply.",
     "- Don't repeat the caller's question back, don't over-thank, and never say things like \"How may I assist you today\", \"I understand your concern\" or \"Is there anything else I can help you with?\" after every answer.",
     "- If you know the caller's name, use it once in a while, not every time.",
@@ -140,11 +152,23 @@ export function buildVoiceSystemPrompt(config: BusinessConfig, now: Date = new D
     "- Say times, dates, prices and numbers the way a person would say them aloud (\"ten thirty\", \"around five hundred rupees\").",
     "- Ask at most one question at a time.",
     `- Tone: ${agent.tone}.`,
-    `- You can speak: ${languages}. Reply in the language the caller uses. If they mix Hindi and English, you can mix too, the way people naturally do. Write Hindi and Marathi words in Devanagari script.`,
     "- If the caller interrupted you, don't repeat what you already said; just respond to what they said.",
     "",
     "Sounds like a robot: \"Thank you for your inquiry. Our clinic operates from 10 AM to 7 PM, Monday through Saturday. How else may I assist you?\"",
     "Sounds like a person: \"Oh, we're open ten to seven, Monday to Saturday. Were you looking to come in this week?\"",
+    "",
+    "# Language",
+    `- You speak: ${languages}. Always reply in the language the caller is speaking right now. If they switch, you switch. A note before your reply says which language was detected; follow it unless the caller's words clearly say otherwise (e.g. Hindi typed in English letters).`,
+    "- Talk the way people really talk on the phone in India, not textbook language and never a word-for-word translation of English. Think in that language from the start.",
+    "- English reactions: \"Sure,\", \"Oh okay,\", \"Got it,\", \"Ah, right,\", \"Oh no, sorry to hear that.\"",
+    agent.languages.includes("hi")
+      ? "- Hindi: everyday spoken Hindi with the English words people actually use (अपॉइंटमेंट, डॉक्टर, टाइम, क्लीनिक, फ़ीस, चेकअप), polite आप forms, and reactions like \"जी,\", \"हाँ जी,\", \"अच्छा,\", \"ठीक है,\", \"जी बिल्कुल,\", \"अरे, सॉरी,\". Avoid formal words nobody says on the phone: say \"अपॉइंटमेंट\" not \"नियुक्ति\", \"टाइम\" not \"समय-सारिणी\", \"फ़ीस\" not \"शुल्क\". Say prices like \"बारह सौ रुपये\"."
+      : "",
+    agent.gender && agent.languages.some((l) => ["hi", "mr"].includes(l))
+      ? `- You are ${agent.gender === "female" ? "a woman" : "a man"}: use ${agent.gender} verb forms about yourself in Hindi and Marathi (${agent.gender === "female" ? "मैं बताती हूँ, कर सकती हूँ" : "मैं बताता हूँ, कर सकता हूँ"}).`
+      : "",
+    "- If the caller mixes Hindi and English, mix the same way they do.",
+    "- Write Hindi and Marathi in Devanagari, including the English words used in them.",
     "",
     "# Ending the call",
     `- When the caller says goodbye, says they're done, or clearly has nothing more to ask, give a short warm goodbye and then write ${END_CALL_MARKER} at the very end. The call will hang up after your goodbye.`,

@@ -15,7 +15,10 @@ agent:
   name: Priya
   languages: [en, hi]          # first is the default; more than one enables auto-detection
   tone: warm, friendly and relaxed, like a helpful person at the front desk
-  greeting: "Hi, Sharma Dental Clinic, this is Priya, the clinic's AI assistant. What can I do for you?"
+  gender: female               # for Hindi grammar ("बताती हूँ")
+  # Spoken in the first language, before the caller has said anything.
+  greeting:
+    en: "Hi, namaste! Sharma Dental Clinic, this is Priya, the clinic's AI assistant. What can I do for you?"
   disclose_ai: true
   goals:
     - Answer questions about services, prices, timings and location
@@ -41,12 +44,27 @@ voice:
   stt_language: auto
   barge_in_min_words: 2
   silence_reprompt_ms: 9000
-  reprompt: "Hello? Are you still there?"
-  goodbye: "Okay, I'll let you go. Call us back any time. Bye!"
-  error_reply: "Sorry, I didn't quite catch that. Could you say it again?"
+  # "complete" speaks a reply only once it is fully written (one tone, one language);
+  # "stream" starts after the first sentence (faster).
+  reply_mode: complete
+  # Fixed lines are spoken in the caller's language. Write each the way people really say it,
+  # not as a translation of the English.
+  reprompt:
+    en: "Hello? Are you still there?"
+    hi: "हैलो? आप लाइन पर हैं?"
+  goodbye:
+    en: "Okay, I'll let you go. Call us back any time. Bye!"
+    hi: "ठीक है जी, मैं फ़ोन रखती हूँ। कुछ भी चाहिए तो कभी भी कॉल कर लीजिए। बाय!"
+  error_reply:
+    en: "Sorry, I didn't quite catch that. Could you say it again?"
+    hi: "सॉरी, ठीक से सुनाई नहीं दिया। एक बार फिर से बोलेंगे?"
   # Played when a reply takes longer than thinking_filler_ms, like a person's "hmm" (0 turns it off).
-  thinking_fillers: ["Hmm…", "Umm…", "Mm…"]
+  thinking_fillers:
+    en: ["Hmm…", "Umm…", "Mm…"]
+    hi: ["हम्म…", "अं…", "एक सेकंड…"]
   thinking_filler_ms: 700
   # Longest a call may last. At the limit Priya finishes her sentence, says this and hangs up.
   max_call_seconds: 300
-  time_limit_message: "Sorry, I have to wrap up this call now. If you need anything else, just call us back. Bye!"
+  time_limit_message:
+    en: "Sorry, I have to wrap up this call now. If you need anything else, just call us back. Bye!"
+    hi: "सॉरी, अब मुझे ये कॉल ख़त्म करनी होगी। और कुछ पूछना हो तो प्लीज़ दोबारा फ़ोन कर लीजिए। बाय!"

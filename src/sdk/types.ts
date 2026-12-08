@@ -12,7 +12,7 @@ export type STTEvent =
   /** Partial words for the current utterance; may change. */
   | { type: "interim"; text: string }
   /** A stable piece of the current utterance. */
-  | { type: "final"; text: string }
+  | { type: "final"; text: string; /** Language the recogniser heard, e.g. "hi-IN", if it reports one. */ language?: string }
   /** Voice activity started (no words yet). */
   | { type: "speech_started" }
   /** The provider believes the caller finished their turn. */

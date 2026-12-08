@@ -1,8 +1,9 @@
 import { performance } from "node:perf_hooks";
-import { buildVoiceSystemPrompt, sttLanguage, type BusinessConfig } from "../config/business.js";
+import { buildVoiceSystemPrompt, LANGUAGE_NAMES, sttLanguage, type BusinessConfig } from "../config/business.js";
 import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream } from "../sdk/types.js";
 import { AsyncQueue, isAbortError, pcmDurationMs } from "./audio.js";
 import { EndCallFilter } from "./end-call.js";
+import { detectLanguage, localized, type Localized } from "./language.js";
 import { SentenceChunker } from "./sentence-chunker.js";
 
 /** Why the agent hung up; sent to the browser and logged. */
@@ -17,7 +18,7 @@ export type ServerMessage =
   | { type: "ready"; inputSampleRate: number; outputSampleRate: number; business: string; providers: Record<string, string> }
   | { type: "state"; state: SessionState }
   | { type: "user_interim"; text: string }
-  | { type: "user_final"; turnId: number; text: string }
+  | { type: "user_final"; turnId: number; text: string; language: string }
   | { type: "assistant_sentence"; turnId: number; text: string }
   | { type: "assistant_interrupted"; turnId: number; spokenText: string }
   | { type: "audio_start"; turnId: number }
@@ -66,6 +67,8 @@ interface Segment {
   /** Empty for a thinking sound, which is heard but not part of the reply. */
   text: string;
   audioMs: number;
+  /** False while the segment's audio is still arriving from the TTS. */
+  done?: boolean;
 }
 
 interface Turn {
@@ -128,7 +131,10 @@ export class VoiceSession {
   private consecutiveFailures = 0;
   private closed = false;
   /** Pre-rendered thinking sounds, so they can play instantly. */
-  private fillers: { text: string; audio: PcmChunk[] }[] = [];
+  private fillers = new Map<string, { text: string; audio: PcmChunk[] }[]>();
+  /** The language the caller is speaking (base code, e.g. "hi"); starts as the business's first language. */
+  private callerLanguage: string;
+  private pendingSttLanguages: string[] = [];
   private lastFiller?: string;
   private lastTurnUsedFiller = false;
   private callTimer?: NodeJS.Timeout;
@@ -143,6 +149,16 @@ export class VoiceSession {
     this.clearAckTimeoutMs = options.clearAckTimeoutMs ?? 1500;
     this.maxCallMs = options.maxCallMs ?? this.config.voice.max_call_seconds * 1000;
     this.systemPrompt = buildVoiceSystemPrompt(this.config);
+    this.callerLanguage = this.config.agent.languages[0] ?? "en";
+  }
+
+  /** A fixed line in the caller's language. */
+  private line(value: Localized<string>, language = this.callerLanguage): string {
+    return localized(value, language, this.config.agent.languages[0] ?? "en");
+  }
+
+  get language(): string {
+    return this.callerLanguage;
   }
 
   /** Read-only view of the conversation, for tests and debugging. */
@@ -173,7 +189,7 @@ export class VoiceSession {
       providers: { stt: this.providers.stt.id, llm: this.providers.llm.id, tts: this.providers.tts.id },
     });
     this.log.info({ providers: [this.providers.stt.id, this.providers.llm.id, this.providers.tts.id] }, "call started");
-    void this.runTurn({ kind: "greeting", fixedText: this.config.agent.greeting });
+    void this.runTurn({ kind: "greeting", fixedText: this.line(this.config.agent.greeting, this.config.agent.languages[0]) });
     void this.prepareFillers();
     this.callTimer = setTimeout(() => this.onTimeLimit(), this.maxCallMs);
   }
@@ -192,7 +208,7 @@ export class VoiceSession {
     if (this.closed || (this.turn && !this.turn.finished && this.turn.hangupReason === "time limit")) return;
     void this.runTurn({
       kind: "goodbye",
-      fixedText: this.config.voice.time_limit_message,
+      fixedText: this.line(this.config.voice.time_limit_message),
       after: "hangup",
       hangupReason: "time limit",
     });
@@ -208,15 +224,23 @@ export class VoiceSession {
   /** Render the thinking sounds once per call in the background; a failure just means no fillers. */
   private async prepareFillers(): Promise<void> {
     if (this.config.voice.thinking_filler_ms <= 0) return;
-    const signal = AbortSignal.timeout(10000);
-    for (const text of this.config.voice.thinking_fillers) {
-      if (this.closed) return;
-      try {
-        const audio: PcmChunk[] = [];
-        for await (const chunk of this.providers.tts.synthesize(text, { signal })) audio.push(chunk);
-        if (audio.length) this.fillers.push({ text, audio });
-      } catch (err) {
-        this.log.warn({ err, text }, "could not prepare thinking sound");
+    const signal = AbortSignal.timeout(15000);
+    const configured = this.config.voice.thinking_fillers;
+    const byLanguage: [string, string[]][] = Array.isArray(configured)
+      ? [["*", configured]]
+      : Object.entries(configured).filter(([lang]) => this.config.agent.languages.includes(lang));
+    for (const [lang, texts] of byLanguage) {
+      for (const text of texts) {
+        if (this.closed) return;
+        try {
+          const audio: PcmChunk[] = [];
+          for await (const chunk of this.providers.tts.synthesize(text, { signal, language: lang === "*" ? undefined : lang })) {
+            audio.push(chunk);
+          }
+          if (audio.length) this.fillers.set(lang, [...(this.fillers.get(lang) ?? []), { text, audio }]);
+        } catch (err) {
+          this.log.warn({ err, text }, "could not prepare thinking sound");
+        }
       }
     }
   }
@@ -224,8 +248,9 @@ export class VoiceSession {
   /** Play a thinking sound while the reply is still being prepared (a person's "hmm…"). */
   private playFiller(turn: Turn): void {
     if (turn.abort.signal.aborted || turn.sentAudioMs > 0 || this.lastTurnUsedFiller) return;
-    const fresh = this.fillers.filter((f) => f.text !== this.lastFiller);
-    const choices = fresh.length ? fresh : this.fillers;
+    const available = this.fillers.get(this.callerLanguage) ?? this.fillers.get("*") ?? [];
+    const fresh = available.filter((f) => f.text !== this.lastFiller);
+    const choices = fresh.length ? fresh : available;
     const filler = choices[Math.floor(Math.random() * choices.length)];
     if (!filler) return;
     this.lastFiller = filler.text;
@@ -322,6 +347,7 @@ export class VoiceSession {
         if (event.text) {
           this.clearSilenceTimer();
           this.pendingUser = `${this.pendingUser} ${event.text}`.trim();
+          if (event.language) this.pendingSttLanguages.push(event.language);
           this.transport.sendJson({ type: "user_interim", text: this.pendingUser });
           this.maybeBargeIn();
         }
@@ -408,8 +434,11 @@ export class VoiceSession {
 
     if (input.userText !== undefined) {
       this.silencePrompts = 0;
+      const detected = detectLanguage(input.userText, this.config.agent.languages, this.pendingSttLanguages);
+      if (detected) this.callerLanguage = detected;
+      this.pendingSttLanguages = [];
       this.history.push({ role: "user", content: input.userText });
-      this.transport.sendJson({ type: "user_final", turnId: turn.id, text: input.userText });
+      this.transport.sendJson({ type: "user_final", turnId: turn.id, text: input.userText, language: this.callerLanguage });
       this.log.info({ turnId: turn.id, text: input.userText }, "caller");
     }
     this.setState("thinking");
@@ -430,12 +459,22 @@ export class VoiceSession {
           for (const c of [...chunker.push(`${input.fixedText} `), ...chunker.flush()]) queue.push(c);
           return;
         }
-        const messages: ChatMessage[] = [{ role: "system", content: this.systemPrompt }, ...this.history];
+        const languageName = LANGUAGE_NAMES[this.callerLanguage] ?? this.callerLanguage;
+        const messages: ChatMessage[] = [
+          { role: "system", content: this.systemPrompt },
+          ...this.history,
+          {
+            role: "system",
+            content: `Language note: the caller is speaking ${languageName}. Reply in natural spoken ${languageName}, reactions included.`,
+          },
+        ];
+        const complete = this.config.voice.reply_mode === "complete";
         for await (const raw of this.providers.llm.stream({ messages, signal, maxTokens: 300, temperature: 0.7 })) {
           if (signal.aborted) return;
           turn.marks.llmFirstToken ??= elapsed();
           const delta = endCall.push(raw);
           turn.text += delta;
+          if (complete) continue; // speak only once the whole reply is ready
           for (const c of chunker.push(delta)) {
             turn.marks.firstChunk ??= elapsed();
             queue.push(c);
@@ -447,6 +486,14 @@ export class VoiceSession {
           // The model decided the conversation is over: hang up after its goodbye has played.
           turn.after = "hangup";
           turn.hangupReason = "conversation finished";
+        }
+        if (complete) {
+          const whole = turn.text.trim();
+          if (whole) {
+            turn.marks.firstChunk ??= elapsed();
+            queue.push(whole);
+          }
+          return;
         }
         for (const c of [...chunker.push(rest), ...chunker.flush()]) {
           turn.marks.firstChunk ??= elapsed();
@@ -466,13 +513,13 @@ export class VoiceSession {
         for await (const chunk of this.providers.tts.synthesize(sentence, {
           signal,
           previousText,
-          language: this.config.agent.languages[0],
+          language: this.callerLanguage,
           turnContext,
         })) {
           if (signal.aborted) return;
           if (!segment) {
             clearTimeout(turn.fillerTimer);
-            segment = { text: sentence, audioMs: 0 };
+            segment = { text: sentence, audioMs: 0, done: false };
             turn.segments.push(segment);
             turn.marks.ttsFirstAudio ??= performance.now() - ttsStartedAt;
             this.transport.sendJson({ type: "assistant_sentence", turnId: turn.id, text: sentence });
@@ -484,6 +531,7 @@ export class VoiceSession {
           turn.sentAudioMs += ms;
           this.transport.sendAudio(chunk);
         }
+        if (segment) segment.done = true;
       }
     })();
 
@@ -519,9 +567,9 @@ export class VoiceSession {
       this.consecutiveFailures++;
       this.clientPlaying = false;
       if (this.consecutiveFailures >= 3) {
-        void this.runTurn({ kind: "goodbye", fixedText: this.config.voice.goodbye, after: "hangup", hangupReason: "silence" });
+        void this.runTurn({ kind: "goodbye", fixedText: this.line(this.config.voice.goodbye), after: "hangup", hangupReason: "silence" });
       } else {
-        void this.runTurn({ kind: "error", fixedText: this.config.voice.error_reply });
+        void this.runTurn({ kind: "error", fixedText: this.line(this.config.voice.error_reply) });
       }
       return;
     }
@@ -623,9 +671,9 @@ export class VoiceSession {
       if (this.closed || this.isAgentActive() || this.pendingUser || this.interim) return;
       if (this.silencePrompts === 0) {
         this.silencePrompts++;
-        void this.runTurn({ kind: "reprompt", fixedText: this.config.voice.reprompt });
+        void this.runTurn({ kind: "reprompt", fixedText: this.line(this.config.voice.reprompt) });
       } else {
-        void this.runTurn({ kind: "goodbye", fixedText: this.config.voice.goodbye, after: "hangup", hangupReason: "silence" });
+        void this.runTurn({ kind: "goodbye", fixedText: this.line(this.config.voice.goodbye), after: "hangup", hangupReason: "silence" });
       }
     }, this.config.voice.silence_reprompt_ms);
   }
@@ -690,7 +738,9 @@ export function spokenText(segments: readonly Segment[], heardMs: number): strin
       elapsed += segment.audioMs;
       continue;
     }
-    const fraction = segment.audioMs > 0 ? (heardMs - elapsed) / segment.audioMs : 0;
+    // Audio still arriving covers only part of the text: estimate the full length (~15 characters a second).
+    const expectedMs = segment.done === false ? Math.max(segment.audioMs, segment.text.length * 65) : segment.audioMs;
+    const fraction = expectedMs > 0 ? (heardMs - elapsed) / expectedMs : 0;
     const words = segment.text.split(/\s+/);
     const count = Math.floor(words.length * Math.max(0, fraction));
     if (count > 0) parts.push(words.slice(0, count).join(" "));

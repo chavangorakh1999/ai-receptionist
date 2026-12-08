@@ -63,7 +63,7 @@ export class DeepgramSTT implements STTProvider {
       else if (msg.type === "Results") {
         const text = msg.channel?.alternatives?.[0]?.transcript?.trim() ?? "";
         if (msg.is_final) {
-          if (text) emit({ type: "final", text });
+          if (text) emit({ type: "final", text, language: msg.channel?.alternatives?.[0]?.languages?.[0] });
           if (msg.speech_final) emit({ type: "end_of_turn" });
         } else if (text) {
           emit({ type: "interim", text });
@@ -96,5 +96,5 @@ interface DeepgramMessage {
   type: string;
   is_final?: boolean;
   speech_final?: boolean;
-  channel?: { alternatives?: Array<{ transcript?: string }> };
+  channel?: { alternatives?: Array<{ transcript?: string; languages?: string[] }> };
 }

@@ -44,7 +44,7 @@ describe("VoiceSession", () => {
     const sent = ctx.llm.calls[0]!;
     expect(sent[0]?.role).toBe("system");
     expect(sent[0]?.content).toContain("Cleaning costs 1,200 rupees.");
-    expect(sent.at(-1)).toEqual({ role: "user", content: "What are your hours?" });
+    expect(sent.at(-2)).toEqual({ role: "user", content: "What are your hours?" });
     expect(ctx.session.transcript.at(-1)).toEqual({ role: "assistant", content: "We are open from ten to eight." });
 
     const metrics = ctx.transport.of("metrics").at(-1)!.metrics;
@@ -81,7 +81,7 @@ describe("VoiceSession", () => {
     ctx.stt.emit({ type: "final", text: "wait please, what about prices?" });
     ctx.stt.emit({ type: "end_of_turn" });
     await waitFor(() => ctx.llm.calls.length === 2);
-    expect(ctx.llm.calls[1]!.at(-1)).toEqual({ role: "user", content: "wait please, what about prices?" });
+    expect(ctx.llm.calls[1]!.at(-2)).toEqual({ role: "user", content: "wait please, what about prices?" });
   });
 
   it("falls back to an estimate when the browser never acknowledges the clear", async () => {
@@ -128,7 +128,7 @@ describe("VoiceSession", () => {
     await startAndFinishGreeting(ctx);
     ctx.session.handleMessage({ type: "text", text: "Do you take UPI?" });
     await waitFor(() => ctx.transport.of("agent_done").length === 2);
-    expect(ctx.llm.calls[0]!.at(-1)).toEqual({ role: "user", content: "Do you take UPI?" });
+    expect(ctx.llm.calls[0]!.at(-2)).toEqual({ role: "user", content: "Do you take UPI?" });
   });
 
   it("reports LLM failures to the browser and returns to listening", async () => {
@@ -238,7 +238,7 @@ describe("spokenText", () => {
       await waitFor(() => ctx.transport.of("agent_done").length === 2);
 
       expect(ctx.transport.of("clear")).toHaveLength(1);
-      expect(ctx.llm.calls.at(-1)!.at(-1)).toEqual({ role: "user", content: "What are your hours on Saturday?" });
+      expect(ctx.llm.calls.at(-1)!.at(-2)).toEqual({ role: "user", content: "What are your hours on Saturday?" });
       expect(ctx.session.transcript.filter((m) => m.role === "assistant")).toHaveLength(2);
     });
   });

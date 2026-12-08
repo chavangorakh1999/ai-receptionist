@@ -15,7 +15,7 @@ import type {
 import type { Logger, ServerMessage, Transport } from "../src/voice/session.js";
 
 export function testConfig(
-  overrides: Partial<{ greeting: string; bargeInMinWords: number; fillerMs: number }> = {},
+  overrides: Partial<{ greeting: string; bargeInMinWords: number; fillerMs: number; replyMode: "complete" | "stream" }> = {},
 ): BusinessConfig {
   return parseBusinessConfig({
     version: 1,
@@ -27,6 +27,7 @@ export function testConfig(
       silence_reprompt_ms: 60000,
       thinking_fillers: ["Hmm…"],
       thinking_filler_ms: overrides.fillerMs ?? 0,
+      reply_mode: overrides.replyMode ?? "stream",
     },
   });
 }

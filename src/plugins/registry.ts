@@ -85,7 +85,7 @@ function createTTS(kind: string, env: Env): TTSProvider {
     case "mock":
       return new MockTTS();
     case "aws-polly":
-      return new AwsPollyTTS({ region: awsRegion(env), voiceId: env.POLLY_VOICE_ID, engine: env.POLLY_ENGINE });
+      return new AwsPollyTTS({ region: awsRegion(env), voiceId: env.POLLY_VOICE_ID, engine: env.POLLY_ENGINE, rate: env.POLLY_RATE });
     case "elevenlabs":
       return new ElevenLabsTTS({
         apiKey: required(env, "ELEVENLABS_API_KEY", "text-to-speech"),

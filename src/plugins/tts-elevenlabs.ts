@@ -12,7 +12,7 @@ export interface ElevenLabsOptions {
   similarityBoost?: number;
   /** 0..1. Exaggerates the voice's style; adds latency above 0. */
   style?: number;
-  /** 0.7..1.2. Speaking speed. */
+  /** 0.7..1.2. Speaking speed; slightly below 1 by default for a calmer phone pace. */
   speed?: number;
 }
 
@@ -63,7 +63,7 @@ export class ElevenLabsTTS implements TTSProvider {
           similarity_boost: this.options.similarityBoost ?? 0.75,
           style: this.options.style ?? 0,
           use_speaker_boost: true,
-          speed: this.options.speed ?? 1,
+          speed: this.options.speed ?? 0.92,
         },
       }),
     });

@@ -102,7 +102,11 @@ export class AwsTranscribeSTT implements STTProvider {
             hasText = true;
             lastTextAt = Date.now();
             lastWasPartial = Boolean(result.IsPartial);
-            emit(result.IsPartial ? { type: "interim", text } : { type: "final", text });
+            emit(
+              result.IsPartial
+                ? { type: "interim", text }
+                : { type: "final", text, language: result.LanguageCode ?? undefined },
+            );
           }
         }
       } catch (err) {
