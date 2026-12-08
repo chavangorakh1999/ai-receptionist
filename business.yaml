@@ -43,3 +43,4 @@ voice:
   silence_reprompt_ms: 9000
   reprompt: "Are you still there?"
   goodbye: "I'll hang up now. Please call again any time. Goodbye!"
+  error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?"

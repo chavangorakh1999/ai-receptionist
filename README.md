@@ -48,6 +48,7 @@ You can mix real and mock providers. For example, `STT_PROVIDER=mock` with a rea
 - **Barge-in:** start talking while the agent speaks. It should stop within a moment and answer what you said. The transcript strikes through the words you did not hear, and the agent's memory keeps only what was actually played.
 - **Thinking out loud:** pause mid-sentence ("Hello... I wanted to ask about cleaning"). If the agent starts answering the first part, your continued speech cancels that reply and merges both parts into one turn.
 - **Languages:** speak Hindi or switch mid-call. The agent replies in your language, written in Devanagari for TTS.
+- **Provider failure:** use a wrong `LLM_API_KEY`. The agent apologises out loud instead of going silent, and hangs up politely after three failures in a row.
 - **Silence:** say nothing after a reply. It reprompts once, then says goodbye and hangs up.
 - **Grounding:** ask for a price that is not in `business.yaml`. It should say it is not sure and offer to take a message.
 - **Latency:** watch the table under the transcript. Aim for "Heard after" under about 1000 ms.
@@ -65,6 +66,7 @@ Edit [`business.yaml`](business.yaml): the name, hours, greeting, languages, fac
 | Agent stops for a cough or "hmm" | Raise `voice.barge_in_min_words` in `business.yaml` |
 | Agent interrupts itself | Use headphones; echo from speakers reaches the mic |
 | Choppy audio | Check the TTS first audio column; try another voice or model |
+| `fetch failed` behind a corporate proxy | Run with `NODE_USE_ENV_PROXY=1` (Node 22.21 or newer) so Node uses `HTTPS_PROXY` |
 
 ## How it works
 

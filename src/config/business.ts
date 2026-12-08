@@ -34,6 +34,8 @@ const BusinessSchema = z.object({
       silence_reprompt_ms: z.number().int().min(2000).default(9000),
       reprompt: z.string().default("Are you still there?"),
       goodbye: z.string().default("I'll hang up now. Please call again any time. Goodbye!"),
+      /** Spoken when the agent cannot produce a reply (LLM error or timeout). */
+      error_reply: z.string().default("Sorry, I'm having a little trouble right now. Could you please say that again?"),
     })
     .default({
       stt_language: "auto",
@@ -41,6 +43,7 @@ const BusinessSchema = z.object({
       silence_reprompt_ms: 9000,
       reprompt: "Are you still there?",
       goodbye: "I'll hang up now. Please call again any time. Goodbye!",
+      error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?",
     }),
 });
 
