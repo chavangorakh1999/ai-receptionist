@@ -59,6 +59,11 @@ const BusinessSchema = z.object({
           en: ["Let me just check that for you.", "One sec, let me check."],
           hi: ["एक मिनट, चेक करके बताते हैं।", "रुकिए, अभी देख के बताते हैं।"],
         }),
+      /** Said instead of a reply that claimed a booking or cancellation no tool actually made. */
+      unverified_claim_reply: localizedText.default({
+        en: "Sorry, I can't confirm that from here. I'll have our staff check it and call you back.",
+        hi: "माफ़ कीजिए, ये अभी यहाँ से कन्फ़र्म नहीं हो पा रहा। स्टाफ़ चेक करके आपको कॉल कर लेगा।",
+      }),
       /**
        * "complete": wait for the whole reply, then speak it in one go (one consistent tone and language).
        * "stream": start speaking after the first sentence (lower latency).
@@ -82,6 +87,10 @@ const BusinessSchema = z.object({
         hi: ["एक मिनट, चेक करके बताते हैं।", "रुकिए, अभी देख के बताते हैं।"],
       },
       reply_mode: "complete",
+      unverified_claim_reply: {
+        en: "Sorry, I can't confirm that from here. I'll have our staff check it and call you back.",
+        hi: "माफ़ कीजिए, ये अभी यहाँ से कन्फ़र्म नहीं हो पा रहा। स्टाफ़ चेक करके आपको कॉल कर लेगा।",
+      },
       max_call_seconds: 300,
       time_limit_message: "I'm sorry, I have to wrap up this call now. If you need anything else, please call us back. Bye!",
     }),

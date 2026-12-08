@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { buildVoiceSystemPrompt, LANGUAGE_NAMES, sttLanguage, type BusinessConfig } from "../config/business.js";
+import { checkReply } from "../agent/guard.js";
 import type { ToolGate } from "../mcp/gate.js";
 import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream, ToolCall } from "../sdk/types.js";
 import { AsyncQueue, isAbortError, pcmDurationMs } from "./audio.js";
@@ -61,6 +62,8 @@ export interface TurnMetrics {
   fillerMs?: number;
   /** When a "let me check" line started playing, if the reply needed live information. */
   checkingMs?: number;
+  /** The outcome guard stopped a reply that claimed an action no tool performed. */
+  guarded?: boolean;
   totalMs: number;
   audioMs: number;
   chars: number;
@@ -105,6 +108,7 @@ interface Turn {
   usedChecking?: boolean;
   /** Tool calls and results from this turn are in the history. */
   usedTools?: boolean;
+  guarded?: boolean;
   clearTimer?: NodeJS.Timeout;
 }
 
@@ -313,6 +317,23 @@ export class VoiceSession {
     }
   }
 
+  /** The outcome guard for a complete reply: retry once with a correction, else a safe line. */
+  private async guardReply(text: string, turn: Turn, retry: () => Promise<string>): Promise<string> {
+    const executions = this.tools?.executions ?? [];
+    const verdict = checkReply(text, executions);
+    if (verdict.ok) return text;
+    turn.guarded = true;
+    this.log.warn({ turnId: turn.id, claim: verdict.claim }, "outcome guard: unbacked claim, retrying");
+    try {
+      const second = (await retry()).trim();
+      if (second && checkReply(second, executions).ok) return second;
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      this.log.warn({ err }, "outcome guard retry failed");
+    }
+    return this.line(this.config.voice.unverified_claim_reply);
+  }
+
   private startAudio(turn: Turn): void {
     if (turn.firstAudioSentAt !== undefined) return;
     turn.firstAudioSentAt = performance.now();
@@ -515,6 +536,21 @@ export class VoiceSession {
         };
         const complete = this.config.voice.reply_mode === "complete";
         const tools = this.tools;
+        // Stream mode: each sentence passes the outcome guard before it is spoken.
+        let blocked = false;
+        const emit = (sentence: string) => {
+          if (blocked) return;
+          turn.marks.firstChunk ??= elapsed();
+          const verdict = checkReply(sentence, this.tools?.executions ?? []);
+          if (!verdict.ok) {
+            blocked = true;
+            turn.guarded = true;
+            this.log.warn({ turnId: turn.id, claim: verdict.claim }, "outcome guard: unbacked claim stopped");
+            queue.push(this.line(this.config.voice.unverified_claim_reply));
+            return;
+          }
+          queue.push(sentence);
+        };
         const maxRounds = tools?.maxRounds ?? 0;
         // Model → tools → model, until it answers in words (bounded by limits.max_rounds_per_turn).
         for (let round = 0; ; round++) {
@@ -539,10 +575,7 @@ export class VoiceSession {
             roundText += delta;
             turn.text += delta;
             if (complete) continue; // speak only once the whole reply is ready
-            for (const c of chunker.push(delta)) {
-              turn.marks.firstChunk ??= elapsed();
-              queue.push(c);
-            }
+            for (const c of chunker.push(delta)) emit(c);
           }
           if (!calls.length || !tools) break;
 
@@ -606,17 +639,36 @@ export class VoiceSession {
           turn.hangupReason = "conversation finished";
         }
         if (complete) {
-          const whole = turn.text.trim();
+          let whole = turn.text.trim();
           if (whole) {
+            whole = await this.guardReply(whole, turn, async () => {
+              // One more try, told exactly what was wrong; tool calls in it are ignored.
+              const retryEnd = new EndCallFilter();
+              const retryCheck = new MarkerFilter(CHECK_MARKER);
+              let text = "";
+              const note: ChatMessage = {
+                role: "system",
+                content: `Your draft reply said "${checkReply(whole, this.tools?.executions ?? []).claim}", but no tool result in this conversation shows that happened. Rewrite the reply without claiming it. If the caller wants it done, use the right tool (it may need their confirmation) or offer to have the staff call back.`,
+              };
+              for await (const raw of this.providers.llm.stream({
+                messages: [{ role: "system", content: this.systemPrompt }, ...this.history, languageNote, note],
+                signal,
+                maxTokens: 300,
+                temperature: 0.3,
+                tools: tools?.specs(),
+              })) {
+                if (typeof raw === "string") text += retryEnd.push(retryCheck.push(raw));
+              }
+              text += retryEnd.push(retryCheck.flush()) + retryEnd.flush();
+              return text;
+            });
+            turn.text = whole;
             turn.marks.firstChunk ??= elapsed();
             queue.push(whole);
           }
           return;
         }
-        for (const c of [...chunker.push(rest), ...chunker.flush()]) {
-          turn.marks.firstChunk ??= elapsed();
-          queue.push(c);
-        }
+        for (const c of [...chunker.push(rest), ...chunker.flush()]) emit(c);
       } finally {
         queue.close();
       }
@@ -820,6 +872,7 @@ export class VoiceSession {
       firstAudioMs: r(turn.marks.firstAudio),
       fillerMs: r(turn.marks.filler),
       checkingMs: r(turn.marks.checking),
+      guarded: turn.guarded || undefined,
       totalMs: Math.round(performance.now() - turn.startedAt),
       audioMs: Math.round(turn.sentAudioMs),
       chars: turn.text.length,
