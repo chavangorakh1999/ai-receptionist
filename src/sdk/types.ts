@@ -28,6 +28,8 @@ export interface STTStream {
 export interface STTOpenOptions {
   /** BCP-47-ish code, or "multi" for automatic multilingual detection. */
   language: string;
+  /** All languages the business supports, e.g. ["en", "hi"]. */
+  languages: string[];
   sampleRate: number;
   onEvent: (event: STTEvent) => void;
 }

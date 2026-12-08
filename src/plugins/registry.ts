@@ -1,7 +1,10 @@
 import type { LLMProvider, Providers, STTProvider, TTSProvider } from "../sdk/types.js";
+import { BedrockLLM } from "./llm-bedrock.js";
 import { OpenAICompatibleLLM } from "./llm-openai-compatible.js";
 import { MockLLM, MockSTT, MockTTS } from "./mock.js";
+import { AwsTranscribeSTT } from "./stt-aws-transcribe.js";
 import { DeepgramSTT } from "./stt-deepgram.js";
+import { AwsPollyTTS } from "./tts-aws-polly.js";
 import { ElevenLabsTTS } from "./tts-elevenlabs.js";
 import { OpenAITTS } from "./tts-openai.js";
 
@@ -18,11 +21,17 @@ function required(env: Env, name: string, hint: string): string {
 export function choices(env: Env): { stt: string; llm: string; tts: string } {
   const mock = env.MOCK_PROVIDERS === "1" || env.MOCK_PROVIDERS === "true";
   return {
-    stt: mock ? "mock" : (env.STT_PROVIDER ?? "deepgram"),
-    llm: mock ? "mock" : (env.LLM_PROVIDER ?? "openai-compatible"),
-    tts: mock ? "mock" : (env.TTS_PROVIDER ?? "elevenlabs"),
+    stt: mock ? "mock" : (env.STT_PROVIDER || "aws-transcribe"),
+    llm: mock ? "mock" : (env.LLM_PROVIDER || "bedrock"),
+    tts: mock ? "mock" : (env.TTS_PROVIDER || "aws-polly"),
   };
 }
+
+export function awsRegion(env: Env): string {
+  return env.AWS_REGION || env.AWS_DEFAULT_REGION || "ap-south-1";
+}
+
+const num = (v: string | undefined) => (v ? Number(v) : undefined);
 
 export function createProviders(env: Env = process.env): Providers {
   const chosen = choices(env);
@@ -33,6 +42,13 @@ function createSTT(kind: string, env: Env): STTProvider {
   switch (kind) {
     case "mock":
       return new MockSTT();
+    case "aws-transcribe":
+      return new AwsTranscribeSTT({
+        region: awsRegion(env),
+        locales: env.TRANSCRIBE_LANGUAGES?.split(",").map((l) => l.trim()).filter(Boolean),
+        endpointingMs: num(env.STT_ENDPOINTING_MS),
+        vadThreshold: num(env.STT_VAD_THRESHOLD),
+      });
     case "deepgram":
       return new DeepgramSTT({
         apiKey: required(env, "DEEPGRAM_API_KEY", "speech-to-text"),
@@ -40,7 +56,7 @@ function createSTT(kind: string, env: Env): STTProvider {
         endpointingMs: env.STT_ENDPOINTING_MS ? Number(env.STT_ENDPOINTING_MS) : undefined,
       });
     default:
-      throw new ConfigError(`Unknown STT_PROVIDER "${kind}". Use deepgram or mock.`);
+      throw new ConfigError(`Unknown STT_PROVIDER "${kind}". Use aws-transcribe, deepgram or mock.`);
   }
 }
 
@@ -48,6 +64,11 @@ function createLLM(kind: string, env: Env): LLMProvider {
   switch (kind) {
     case "mock":
       return new MockLLM();
+    case "bedrock":
+      return new BedrockLLM({
+        region: env.BEDROCK_REGION || awsRegion(env),
+        modelId: required(env, "BEDROCK_MODEL_ID", "a Bedrock model or inference profile ID enabled in your account"),
+      });
     case "openai-compatible":
       return new OpenAICompatibleLLM({
         apiKey: required(env, "LLM_API_KEY", "language model"),
@@ -55,7 +76,7 @@ function createLLM(kind: string, env: Env): LLMProvider {
         baseUrl: env.LLM_BASE_URL || undefined,
       });
     default:
-      throw new ConfigError(`Unknown LLM_PROVIDER "${kind}". Use openai-compatible or mock.`);
+      throw new ConfigError(`Unknown LLM_PROVIDER "${kind}". Use bedrock, openai-compatible or mock.`);
   }
 }
 
@@ -63,6 +84,8 @@ function createTTS(kind: string, env: Env): TTSProvider {
   switch (kind) {
     case "mock":
       return new MockTTS();
+    case "aws-polly":
+      return new AwsPollyTTS({ region: awsRegion(env), voiceId: env.POLLY_VOICE_ID, engine: env.POLLY_ENGINE });
     case "elevenlabs":
       return new ElevenLabsTTS({
         apiKey: required(env, "ELEVENLABS_API_KEY", "text-to-speech"),
@@ -76,6 +99,6 @@ function createTTS(kind: string, env: Env): TTSProvider {
         voice: required(env, "OPENAI_TTS_VOICE", "an OpenAI voice name"),
       });
     default:
-      throw new ConfigError(`Unknown TTS_PROVIDER "${kind}". Use elevenlabs, openai or mock.`);
+      throw new ConfigError(`Unknown TTS_PROVIDER "${kind}". Use aws-polly, elevenlabs, openai or mock.`);
   }
 }

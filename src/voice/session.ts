@@ -136,6 +136,7 @@ export class VoiceSession {
   async start(): Promise<void> {
     this.stt = await this.providers.stt.open({
       language: sttLanguage(this.config),
+      languages: this.config.agent.languages,
       sampleRate: INPUT_SAMPLE_RATE,
       onEvent: (event) => this.onSttEvent(event),
     });

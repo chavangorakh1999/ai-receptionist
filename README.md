@@ -1,6 +1,6 @@
 # AI Receptionist: phase 1 voice spike
 
-An open-source, self-hosted AI receptionist. This first milestone is a **browser voice call**: you talk to the agent from a web page, and it answers with streaming speech-to-text, any LLM, and streaming text-to-speech. It supports barge-in, end-of-turn detection, silence handling and latency measured for each turn.
+An open-source, self-hosted AI receptionist. This first milestone is a **browser voice call**: you talk to the agent from a web page, and it answers with streaming speech-to-text, an LLM, and text-to-speech. AWS (Transcribe, Bedrock, Polly) is the default; Deepgram, OpenAI-compatible LLMs and ElevenLabs are also supported. It supports barge-in, end-of-turn detection, silence handling and latency measured for each turn.
 
 It has no phone numbers, tools or database yet. Those come in later phases.
 
@@ -20,19 +20,38 @@ npm run mock
 
 Open http://127.0.0.1:3000 and click **Start call**. Mock mode does not understand speech: type messages instead, and the agent "speaks" in tones. Use it to check the audio path, barge-in (type while it is talking) and the UI.
 
-### Real voice call
+### Real voice call (AWS)
+
+By default everything runs on AWS: **Transcribe** for speech-to-text, **Bedrock** for the LLM and **Polly** (voice Kajal, Indian English and Hindi) for speech.
 
 ```bash
 cp .env.example .env
 ```
 
-Fill in `.env`:
+1. In `.env`, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (or use `AWS_PROFILE`), and `AWS_REGION` (default `ap-south-1`).
+2. In the Bedrock console, open the model catalog, make sure your account has access to a fast model, and put its model ID (or inference profile ID) in `BEDROCK_MODEL_ID`.
+3. Give the IAM user or role these permissions:
 
-| What | Variables | Notes |
-| --- | --- | --- |
-| Speech-to-text | `DEEPGRAM_API_KEY` | Streaming STT; `nova-3` with `language=multi` covers English and Hindi |
-| LLM | `LLM_API_KEY`, `LLM_MODEL`, optionally `LLM_BASE_URL` | Any OpenAI-compatible API: OpenAI, Groq, OpenRouter, Together, a local Ollama |
-| Text-to-speech | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | Run `npm run voices` to list your voice IDs. Or set `TTS_PROVIDER=openai` |
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": [
+      "bedrock:InvokeModel",
+      "bedrock:InvokeModelWithResponseStream",
+      "transcribe:StartStreamTranscription",
+      "polly:SynthesizeSpeech",
+      "polly:DescribeVoices"
+    ],
+    "Resource": "*"
+  }]
+}
+```
+
+Transcribe, Bedrock and Polly are billed per use (audio seconds, tokens and characters). Check the AWS pricing pages against your credits.
+
+Other providers still work: set `STT_PROVIDER=deepgram`, `LLM_PROVIDER=openai-compatible` or `TTS_PROVIDER=elevenlabs` and fill in their keys.
 
 ```bash
 npm run doctor   # checks config and makes one test request to each provider
@@ -61,7 +80,8 @@ Edit [`business.yaml`](business.yaml): the name, hours, greeting, languages, fac
 
 | Symptom | Try |
 | --- | --- |
-| Agent cuts you off mid-sentence | Raise `STT_ENDPOINTING_MS` (e.g. 500) |
+| Agent cuts you off mid-sentence | Raise `STT_ENDPOINTING_MS` (e.g. 800) |
+| Agent never notices you finished (Transcribe) | Lower `STT_VAD_THRESHOLD`; check the mic level bar moves when you speak |
 | Agent is slow to respond | Use a faster LLM; check the LLM first token column |
 | Agent stops for a cough or "hmm" | Raise `voice.barge_in_min_words` in `business.yaml` |
 | Agent interrupts itself | Use headphones; echo from speakers reaches the mic |
@@ -71,12 +91,12 @@ Edit [`business.yaml`](business.yaml): the name, hours, greeting, languages, fac
 ## How it works
 
 ```
-Browser mic ─(16 kHz PCM over WebSocket)─▶ VoiceSession ─▶ Deepgram (streaming STT)
+Browser mic ─(16 kHz PCM over WebSocket)─▶ VoiceSession ─▶ Transcribe or Deepgram (streaming STT)
                                               │  end of turn
                                               ▼
                                       LLM (streaming) ─▶ sentence chunker ─▶ TTS (per sentence, streaming)
                                               │
-Browser speakers ◀─(24 kHz PCM over WebSocket)┘
+Browser speakers ◀─(16–24 kHz PCM over WebSocket)┘
 ```
 
 | Path | What it is |
@@ -84,7 +104,7 @@ Browser speakers ◀─(24 kHz PCM over WebSocket)┘
 | `src/voice/session.ts` | Turn-taking, barge-in, history truthfulness, silence handling, metrics |
 | `src/voice/sentence-chunker.ts` | Splits streaming LLM text into speakable sentences (handles decimals, "Dr.", Devanagari) |
 | `src/sdk/types.ts` | Provider interfaces: `STTProvider`, `LLMProvider`, `TTSProvider` |
-| `src/plugins/` | Deepgram, OpenAI-compatible LLM, ElevenLabs, OpenAI TTS and mock providers |
+| `src/plugins/` | AWS Transcribe, Bedrock and Polly; Deepgram, OpenAI-compatible LLM, ElevenLabs, OpenAI TTS; mocks |
 | `src/config/business.ts` | `business.yaml` schema and the voice system prompt |
 | `public/` | Test-call page: mic capture worklet, gapless playback, transcript, latency table |
 
