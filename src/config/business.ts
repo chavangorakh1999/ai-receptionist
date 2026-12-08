@@ -143,7 +143,13 @@ export const LANGUAGE_NAMES: Record<string, string> = {
 export function buildVoiceSystemPrompt(
   config: BusinessConfig,
   now: Date = new Date(),
-  options: { hasTools?: boolean } = {},
+  options: {
+    hasTools?: boolean;
+    /** The whole knowledge folder, when it is small enough to include. */
+    knowledge?: string;
+    /** The knowledge folder is too big to include: it is searched per turn and with search_knowledge. */
+    knowledgeSearch?: boolean;
+  } = {},
 ): string {
   const { business, agent } = config;
   const languages = agent.languages.map((l) => LANGUAGE_NAMES[l] ?? l).join(", ");
@@ -223,7 +229,7 @@ export function buildVoiceSystemPrompt(
       : []),
     "",
     "# Never",
-    "- Never invent facts, prices, availability or policies. If something is not below, say you are not sure and offer to take a message.",
+    `- Never invent facts, prices, availability or policies. If something is not in the business facts${options.knowledge || options.knowledgeSearch ? ", the knowledge" : ""}${options.hasTools ? " or a tool result" : ""}, say you are not sure and offer to take a message.`,
     ...agent.never.map((n) => `- ${n}`),
     "",
     "# Business facts",
@@ -235,6 +241,10 @@ export function buildVoiceSystemPrompt(
     business.holidays.length ? `Closed on: ${business.holidays.join(", ")}` : "",
     `Current local time: ${localTime} (${business.timezone})`,
     config.facts ? `\n${config.facts.trim()}` : "",
+    options.knowledge ? `\n# Knowledge\nThe business's own documents. Answer from these; each part is labelled with its file.\n\n${options.knowledge}` : "",
+    options.knowledgeSearch
+      ? "\n# Knowledge\nThe business's documents are searched for you on every turn; matching parts appear in a note before your reply. If they don't answer the question, call search_knowledge with a short English query before saying you don't know."
+      : "",
   ]
     .filter((line, i, all) => line !== "" || all[i - 1] !== "")
     .join("\n")

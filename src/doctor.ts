@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { resolve } from "node:path";
 import { loadBusinessConfig, sttLanguage } from "./config/business.js";
+import { loadKnowledge } from "./knowledge/index.js";
 import { loadMcpConfig } from "./mcp/config.js";
 import { McpHost } from "./mcp/host.js";
 import { awsRegion, choices, createProviders } from "./plugins/registry.js";
@@ -190,6 +191,14 @@ async function suggestBedrockModels(region: string): Promise<string[]> {
   if (!ids.length) throw new Error(`no streaming text models found in ${region}; try BEDROCK_REGION=us-east-1`);
   return ids.sort();
 }
+
+await check("knowledge", async () => {
+  const dir = resolve(env.KNOWLEDGE_DIR ?? "knowledge");
+  const kb = loadKnowledge(dir);
+  if (!kb) return `no documents in ${dir} (only the facts in business.yaml are used)`;
+  const inline = kb.size <= Number(env.KNOWLEDGE_INLINE_CHARS ?? 12000);
+  return `${kb.sources.length} file(s) (${kb.sources.join(", ")}), ${kb.chunks.length} parts, ${kb.size} characters: ${inline ? "included in the prompt whole" : "searched per turn and with search_knowledge"}`;
+});
 
 const mcpPath = resolve(env.MCP_CONFIG ?? "mcp.yaml");
 await check("MCP tools", async () => {

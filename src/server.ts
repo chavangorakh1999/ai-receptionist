@@ -5,9 +5,12 @@ import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { loadBusinessConfig } from "./config/business.js";
+import { loadKnowledge } from "./knowledge/index.js";
+import { searchKnowledgeTool } from "./knowledge/tool.js";
 import { loadMcpConfig } from "./mcp/config.js";
 import { ToolGate } from "./mcp/gate.js";
 import { McpHost } from "./mcp/host.js";
+import { ToolSet } from "./mcp/toolset.js";
 import { ConfigError, createProviders } from "./plugins/registry.js";
 import { VoiceSession, type ClientMessage } from "./voice/session.js";
 
@@ -16,6 +19,9 @@ const host = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? 3000);
 const configPath = resolve(process.env.BUSINESS_CONFIG ?? join(root, "business.yaml"));
 const mcpPath = resolve(process.env.MCP_CONFIG ?? join(root, "mcp.yaml"));
+const knowledgeDir = resolve(process.env.KNOWLEDGE_DIR ?? join(dirname(configPath), "knowledge"));
+/** Knowledge up to this many characters goes into the prompt whole; more is searched. */
+const knowledgeInlineChars = Number(process.env.KNOWLEDGE_INLINE_CHARS ?? 12000);
 
 function startupCheck() {
   try {
@@ -54,6 +60,12 @@ if (mcpHost) {
 }
 app.addHook("onClose", async () => mcpHost?.close());
 
+// The knowledge folder is read at start-up; restart after changing it.
+const knowledge = loadKnowledge(knowledgeDir);
+const knowledgeInline = Boolean(knowledge && knowledge.size <= knowledgeInlineChars);
+const localTools = knowledge && !knowledgeInline ? [searchKnowledgeTool(knowledge)] : [];
+const hasTools = Boolean(mcpHost?.tools.length) || localTools.length > 0;
+
 app.get("/health", async () => ({ ok: true, mcp: mcpHost?.servers.map((s) => ({ name: s.name, connected: s.connected, tools: s.tools })) }));
 
 app.get("/voice", { websocket: true }, (socket, req) => {
@@ -70,7 +82,8 @@ app.get("/voice", { websocket: true }, (socket, req) => {
     config,
     providers: initialProviders,
     logger: log,
-    tools: mcpHost ? new ToolGate(mcpHost) : undefined,
+    tools: hasTools ? new ToolGate(new ToolSet(mcpHost, localTools)) : undefined,
+    knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
     transport: {
       sendJson: (msg) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(msg)),
       sendAudio: (chunk) => socket.readyState === socket.OPEN && socket.send(chunk, { binary: true }),
@@ -105,5 +118,6 @@ console.log(
   `\n  Receptionist for ${initialConfig.business.name} is ready.\n` +
     `  Open http://${host === "0.0.0.0" ? "localhost" : host}:${port} and click "Start call".\n` +
     `  Providers: ${initialProviders.stt.id}, ${initialProviders.llm.id}, ${initialProviders.tts.id}\n` +
+    `  Knowledge: ${knowledge ? `${knowledge.sources.length} file(s), ${knowledge.chunks.length} parts, ${knowledgeInline ? "included in the prompt" : "searched per turn"}` : "none (no knowledge folder)"}\n` +
     `  Tools: ${mcpHost ? mcpHost.tools.map((t) => `${t.name} (${t.rule.policy})`).join(", ") || "none connected" : "none (no mcp.yaml)"}\n`,
 );

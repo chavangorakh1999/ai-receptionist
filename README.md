@@ -76,6 +76,15 @@ You can mix real and mock providers. For example, `STT_PROVIDER=mock` with a rea
 
 Edit [`business.yaml`](business.yaml): the name, hours, greeting, languages, facts, and voice settings such as barge-in sensitivity and silence timeouts. Changes apply to the next call; no restart is needed.
 
+## Knowledge
+
+Put the business's documents in [`knowledge/`](knowledge): Markdown or text files (FAQs, policies, aftercare) and CSV files (price lists, one row per item). PDF support comes later; paste the text into a `.md` file for now. Restart after changing it.
+
+- Up to about 12,000 characters (a few pages), everything goes into the prompt, so nothing can be missed.
+- Larger folders are searched on every turn and the best matches go with that turn; the model can also call `search_knowledge` with its own English query, so a Hindi question still finds English documents and synonyms ("kids" → "children") still work.
+
+Change the cut-off with `KNOWLEDGE_INLINE_CHARS`, and the folder with `KNOWLEDGE_DIR`. `npm run doctor` shows what was loaded.
+
 ## Tools over MCP
 
 The receptionist uses your business's systems (calendar, CRM, booking software) through [MCP](https://modelcontextprotocol.io) servers listed in [`mcp.yaml`](mcp.yaml). Out of the box it starts a **demo clinic calendar** (`examples/demo-calendar`), so you can try booking straight away:
@@ -150,6 +159,6 @@ npm run typecheck
 ## Roadmap
 
 1. **Voice spike**: a natural browser call, with latency measured for each stage (done)
-2. **Agent core** (in progress): MCP tools with a policy engine (done); next, conversation state, outcome guard, knowledge, Postgres
+2. **Agent core** (in progress): MCP tools with a policy engine, outcome guard and knowledge (done); next, saving conversations in Postgres
 3. First real call: phone provider, WhatsApp, transfer, missed-call follow-up, inbox
 4. Open-source 0.1, then a hosted version

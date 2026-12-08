@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { buildVoiceSystemPrompt, LANGUAGE_NAMES, sttLanguage, type BusinessConfig } from "../config/business.js";
 import { checkReply } from "../agent/guard.js";
+import { KnowledgeBase } from "../knowledge/index.js";
 import type { ToolGate } from "../mcp/gate.js";
 import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream, ToolCall } from "../sdk/types.js";
 import { AsyncQueue, isAbortError, pcmDurationMs } from "./audio.js";
@@ -123,6 +124,8 @@ export interface VoiceSessionOptions {
   maxCallMs?: number;
   /** The business's MCP tools for this conversation, behind the policy engine. */
   tools?: ToolGate;
+  /** The knowledge folder. `inline`: small enough to go into the prompt whole; otherwise searched per turn. */
+  knowledge?: { base: KnowledgeBase; inline: boolean };
 }
 
 export class VoiceSession {
@@ -133,6 +136,7 @@ export class VoiceSession {
   private readonly clearAckTimeoutMs: number;
   private readonly maxCallMs: number;
   private readonly tools?: ToolGate;
+  private readonly knowledge?: { base: KnowledgeBase; inline: boolean };
   private readonly systemPrompt: string;
 
   private state: SessionState = "connecting";
@@ -171,7 +175,12 @@ export class VoiceSession {
     this.clearAckTimeoutMs = options.clearAckTimeoutMs ?? 1500;
     this.maxCallMs = options.maxCallMs ?? this.config.voice.max_call_seconds * 1000;
     this.tools = options.tools?.hasTools ? options.tools : undefined;
-    this.systemPrompt = buildVoiceSystemPrompt(this.config, new Date(), { hasTools: Boolean(this.tools) });
+    this.knowledge = options.knowledge;
+    this.systemPrompt = buildVoiceSystemPrompt(this.config, new Date(), {
+      hasTools: Boolean(this.tools),
+      knowledge: this.knowledge?.inline ? KnowledgeBase.format(this.knowledge.base.chunks) : undefined,
+      knowledgeSearch: Boolean(this.knowledge && !this.knowledge.inline),
+    });
     this.callerLanguage = this.config.agent.languages[0] ?? "en";
   }
 
@@ -536,6 +545,11 @@ export class VoiceSession {
         };
         const complete = this.config.voice.reply_mode === "complete";
         const tools = this.tools;
+        // Large knowledge folders: the parts matching what the caller said ride along with this turn only.
+        const found = this.knowledge && !this.knowledge.inline && input.userText ? this.knowledge.base.search(input.userText, 3) : [];
+        const knowledgeNote: ChatMessage[] = found.length
+          ? [{ role: "system", content: `Knowledge that may help (from the business's documents):\n\n${KnowledgeBase.format(found)}` }]
+          : [];
         // Stream mode: each sentence passes the outcome guard before it is spoken.
         let blocked = false;
         const emit = (sentence: string) => {
@@ -554,7 +568,12 @@ export class VoiceSession {
         const maxRounds = tools?.maxRounds ?? 0;
         // Model → tools → model, until it answers in words (bounded by limits.max_rounds_per_turn).
         for (let round = 0; ; round++) {
-          const messages: ChatMessage[] = [{ role: "system", content: this.systemPrompt }, ...this.history, languageNote];
+          const messages: ChatMessage[] = [
+            { role: "system", content: this.systemPrompt },
+            ...this.history,
+            ...knowledgeNote,
+            languageNote,
+          ];
           const calls: ToolCall[] = [];
           let roundText = "";
           for await (const raw of this.providers.llm.stream({
@@ -651,7 +670,7 @@ export class VoiceSession {
                 content: `Your draft reply said "${checkReply(whole, this.tools?.executions ?? []).claim}", but no tool result in this conversation shows that happened. Rewrite the reply without claiming it. If the caller wants it done, use the right tool (it may need their confirmation) or offer to have the staff call back.`,
               };
               for await (const raw of this.providers.llm.stream({
-                messages: [{ role: "system", content: this.systemPrompt }, ...this.history, languageNote, note],
+                messages: [{ role: "system", content: this.systemPrompt }, ...this.history, ...knowledgeNote, languageNote, note],
                 signal,
                 maxTokens: 300,
                 temperature: 0.3,
