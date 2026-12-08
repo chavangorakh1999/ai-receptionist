@@ -87,6 +87,8 @@ Edit [`business.yaml`](business.yaml): the name, hours, greeting, languages, fac
 | Agent interrupts itself | Use headphones; echo from speakers reaches the mic |
 | Voice sounds flat or robotic (ElevenLabs) | Lower `ELEVENLABS_STABILITY` (e.g. 0.3); try `ELEVENLABS_MODEL_ID=eleven_turbo_v2_5`; pick a conversational voice |
 | Too many "hmm"s, or none | Change `voice.thinking_filler_ms` in `business.yaml` (higher = fewer, 0 = off) or edit `voice.thinking_fillers` |
+| Calls run too long | Lower `voice.max_call_seconds` in `business.yaml` (default 300); the agent also hangs up by itself once the caller is done |
+| Agent hangs up too early or never | Check the transcript: it ends the call after a goodbye; adjust the "Ending the call" rules in `src/config/business.ts` |
 | Choppy audio | Check the TTS first audio column; try another voice or model |
 | `fetch failed` behind a corporate proxy | Run with `NODE_USE_ENV_PROXY=1` (Node 22.21 or newer) so Node uses `HTTPS_PROXY` |
 

@@ -2,7 +2,11 @@ import { performance } from "node:perf_hooks";
 import { buildVoiceSystemPrompt, sttLanguage, type BusinessConfig } from "../config/business.js";
 import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream } from "../sdk/types.js";
 import { AsyncQueue, isAbortError, pcmDurationMs } from "./audio.js";
+import { EndCallFilter } from "./end-call.js";
 import { SentenceChunker } from "./sentence-chunker.js";
+
+/** Why the agent hung up; sent to the browser and logged. */
+export type HangupReason = "silence" | "conversation finished" | "time limit";
 
 export const INPUT_SAMPLE_RATE = 16000;
 
@@ -20,7 +24,7 @@ export type ServerMessage =
   | { type: "agent_done"; turnId: number }
   | { type: "clear"; turnId: number }
   | { type: "metrics"; metrics: TurnMetrics }
-  | { type: "hangup"; reason: string }
+  | { type: "hangup"; reason: HangupReason }
   | { type: "error"; message: string };
 
 /** Messages the browser sends (JSON). Microphone audio is sent as binary frames. */
@@ -72,6 +76,7 @@ interface Turn {
   userText?: string;
   fixedText?: string;
   after?: "hangup";
+  hangupReason?: HangupReason;
   text: string;
   segments: Segment[];
   sentAudioMs: number;
@@ -93,6 +98,8 @@ export interface VoiceSessionOptions {
   logger: Logger;
   /** How long to wait for the browser to report how much audio it played after a barge-in. */
   clearAckTimeoutMs?: number;
+  /** Overrides voice.max_call_seconds (e.g. per plan in a hosted setup, or in tests). */
+  maxCallMs?: number;
 }
 
 export class VoiceSession {
@@ -101,6 +108,7 @@ export class VoiceSession {
   private readonly transport: Transport;
   private readonly log: Logger;
   private readonly clearAckTimeoutMs: number;
+  private readonly maxCallMs: number;
   private readonly systemPrompt: string;
 
   private state: SessionState = "connecting";
@@ -123,6 +131,9 @@ export class VoiceSession {
   private fillers: { text: string; audio: PcmChunk[] }[] = [];
   private lastFiller?: string;
   private lastTurnUsedFiller = false;
+  private callTimer?: NodeJS.Timeout;
+  private hardStopTimer?: NodeJS.Timeout;
+  private timeUp = false;
 
   constructor(options: VoiceSessionOptions) {
     this.config = options.config;
@@ -130,6 +141,7 @@ export class VoiceSession {
     this.transport = options.transport;
     this.log = options.logger;
     this.clearAckTimeoutMs = options.clearAckTimeoutMs ?? 1500;
+    this.maxCallMs = options.maxCallMs ?? this.config.voice.max_call_seconds * 1000;
     this.systemPrompt = buildVoiceSystemPrompt(this.config);
   }
 
@@ -163,6 +175,34 @@ export class VoiceSession {
     this.log.info({ providers: [this.providers.stt.id, this.providers.llm.id, this.providers.tts.id] }, "call started");
     void this.runTurn({ kind: "greeting", fixedText: this.config.agent.greeting });
     void this.prepareFillers();
+    this.callTimer = setTimeout(() => this.onTimeLimit(), this.maxCallMs);
+  }
+
+  /** The call reached max_call_seconds: wrap up once the agent finishes what it is saying. */
+  private onTimeLimit(): void {
+    if (this.closed) return;
+    this.timeUp = true;
+    this.log.info({ maxCallMs: this.maxCallMs }, "call time limit reached");
+    if (!this.isAgentActive()) this.wrapUp();
+    // If the caller keeps talking over the wrap-up, hang up anyway.
+    this.hardStopTimer = setTimeout(() => this.hangUp("time limit"), 30000);
+  }
+
+  private wrapUp(): void {
+    if (this.closed || (this.turn && !this.turn.finished && this.turn.hangupReason === "time limit")) return;
+    void this.runTurn({
+      kind: "goodbye",
+      fixedText: this.config.voice.time_limit_message,
+      after: "hangup",
+      hangupReason: "time limit",
+    });
+  }
+
+  private hangUp(reason: HangupReason): void {
+    if (this.closed) return;
+    this.transport.sendJson({ type: "hangup", reason });
+    void this.close(reason);
+    this.transport.close();
   }
 
   /** Render the thinking sounds once per call in the background; a failure just means no fillers. */
@@ -248,6 +288,8 @@ export class VoiceSession {
     if (this.closed) return;
     this.closed = true;
     this.clearSilenceTimer();
+    clearTimeout(this.callTimer);
+    clearTimeout(this.hardStopTimer);
     this.turn?.abort.abort();
     for (const t of this.awaitingClear.values()) clearTimeout(t.clearTimer);
     this.setState("ended");
@@ -337,6 +379,7 @@ export class VoiceSession {
     userText?: string;
     fixedText?: string;
     after?: "hangup";
+    hangupReason?: HangupReason;
   }): Promise<void> {
     if (this.closed) return;
     this.clearSilenceTimer();
@@ -351,6 +394,7 @@ export class VoiceSession {
       userText: input.userText,
       fixedText: input.fixedText,
       after: input.after,
+      hangupReason: input.hangupReason,
       text: "",
       segments: [],
       sentAudioMs: 0,
@@ -376,6 +420,7 @@ export class VoiceSession {
     const turnContext: Record<string, unknown> = {};
     const queue = new AsyncQueue<string>();
     const chunker = new SentenceChunker();
+    const endCall = new EndCallFilter();
     const elapsed = () => performance.now() - turn.startedAt;
 
     const producer = (async () => {
@@ -386,16 +431,24 @@ export class VoiceSession {
           return;
         }
         const messages: ChatMessage[] = [{ role: "system", content: this.systemPrompt }, ...this.history];
-        for await (const delta of this.providers.llm.stream({ messages, signal, maxTokens: 300, temperature: 0.7 })) {
+        for await (const raw of this.providers.llm.stream({ messages, signal, maxTokens: 300, temperature: 0.7 })) {
           if (signal.aborted) return;
           turn.marks.llmFirstToken ??= elapsed();
+          const delta = endCall.push(raw);
           turn.text += delta;
           for (const c of chunker.push(delta)) {
             turn.marks.firstChunk ??= elapsed();
             queue.push(c);
           }
         }
-        for (const c of chunker.flush()) {
+        const rest = endCall.flush();
+        turn.text += rest;
+        if (endCall.found) {
+          // The model decided the conversation is over: hang up after its goodbye has played.
+          turn.after = "hangup";
+          turn.hangupReason = "conversation finished";
+        }
+        for (const c of [...chunker.push(rest), ...chunker.flush()]) {
           turn.marks.firstChunk ??= elapsed();
           queue.push(c);
         }
@@ -466,7 +519,7 @@ export class VoiceSession {
       this.consecutiveFailures++;
       this.clientPlaying = false;
       if (this.consecutiveFailures >= 3) {
-        void this.runTurn({ kind: "goodbye", fixedText: this.config.voice.goodbye, after: "hangup" });
+        void this.runTurn({ kind: "goodbye", fixedText: this.config.voice.goodbye, after: "hangup", hangupReason: "silence" });
       } else {
         void this.runTurn({ kind: "error", fixedText: this.config.voice.error_reply });
       }
@@ -493,9 +546,11 @@ export class VoiceSession {
   private afterPlayback(turn: Turn): void {
     if (this.closed) return;
     if (turn.after === "hangup") {
-      this.transport.sendJson({ type: "hangup", reason: "silence" });
-      void this.close("no response from caller");
-      this.transport.close();
+      this.hangUp(turn.hangupReason ?? "silence");
+      return;
+    }
+    if (this.timeUp && !this.turn) {
+      this.wrapUp();
       return;
     }
     if (!this.turn) {
@@ -570,7 +625,7 @@ export class VoiceSession {
         this.silencePrompts++;
         void this.runTurn({ kind: "reprompt", fixedText: this.config.voice.reprompt });
       } else {
-        void this.runTurn({ kind: "goodbye", fixedText: this.config.voice.goodbye, after: "hangup" });
+        void this.runTurn({ kind: "goodbye", fixedText: this.config.voice.goodbye, after: "hangup", hangupReason: "silence" });
       }
     }, this.config.voice.silence_reprompt_ms);
   }

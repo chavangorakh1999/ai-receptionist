@@ -47,3 +47,6 @@ voice:
   # Played when a reply takes longer than thinking_filler_ms, like a person's "hmm" (0 turns it off).
   thinking_fillers: ["Hmm…", "Umm…", "Mm…"]
   thinking_filler_ms: 700
+  # Longest a call may last. At the limit Priya finishes her sentence, says this and hangs up.
+  max_call_seconds: 300
+  time_limit_message: "Sorry, I have to wrap up this call now. If you need anything else, just call us back. Bye!"

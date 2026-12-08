@@ -1,3 +1,4 @@
+import { END_CALL_MARKER } from "../voice/end-call.js";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -43,6 +44,11 @@ const BusinessSchema = z.object({
       thinking_fillers: z.array(z.string().min(1)).default(["Hmm…", "Umm…", "Mm…"]),
       /** Wait this long (ms) for the reply before playing a thinking sound. 0 turns them off. */
       thinking_filler_ms: z.number().int().min(0).default(700),
+      /** Longest a call may last, in seconds. At the limit the agent finishes its sentence, says time_limit_message and hangs up. */
+      max_call_seconds: z.number().int().min(30).default(300),
+      time_limit_message: z
+        .string()
+        .default("I'm sorry, I have to wrap up this call now. If you need anything else, please call us back. Bye!"),
     })
     .default({
       stt_language: "auto",
@@ -53,6 +59,8 @@ const BusinessSchema = z.object({
       error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?",
       thinking_fillers: ["Hmm…", "Umm…", "Mm…"],
       thinking_filler_ms: 700,
+      max_call_seconds: 300,
+      time_limit_message: "I'm sorry, I have to wrap up this call now. If you need anything else, please call us back. Bye!",
     }),
 });
 
@@ -137,6 +145,12 @@ export function buildVoiceSystemPrompt(config: BusinessConfig, now: Date = new D
     "",
     "Sounds like a robot: \"Thank you for your inquiry. Our clinic operates from 10 AM to 7 PM, Monday through Saturday. How else may I assist you?\"",
     "Sounds like a person: \"Oh, we're open ten to seven, Monday to Saturday. Were you looking to come in this week?\"",
+    "",
+    "# Ending the call",
+    `- When the caller says goodbye, says they're done, or clearly has nothing more to ask, give a short warm goodbye and then write ${END_CALL_MARKER} at the very end. The call will hang up after your goodbye.`,
+    `- Also end the call that way if the caller keeps talking about things unrelated to ${business.name} after you've steered them back once.`,
+    `- Never write ${END_CALL_MARKER} at any other time, and never mention it.`,
+    `- Calls are limited to about ${Math.round(config.voice.max_call_seconds / 60)} minutes, so keep things moving.`,
     "",
     "# What you can do on this call",
     ...agent.goals.map((g) => `- ${g}`),

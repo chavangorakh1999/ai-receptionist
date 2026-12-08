@@ -149,7 +149,13 @@ class Call {
         addMetrics(msg.metrics, this.heardAfter.get(msg.metrics.turnId));
         break;
       case "hangup":
-        this.end("The receptionist ended the call.");
+        this.end(
+          {
+            "conversation finished": "The receptionist ended the call.",
+            "time limit": "The call reached its time limit.",
+            silence: "The receptionist hung up after no response.",
+          }[msg.reason] ?? "The receptionist ended the call.",
+        );
         break;
       case "error":
         addLine("error", msg.message);
