@@ -85,6 +85,8 @@ Edit [`business.yaml`](business.yaml): the name, hours, greeting, languages, fac
 | Agent is slow to respond | Use a faster LLM; check the LLM first token column |
 | Agent stops for a cough or "hmm" | Raise `voice.barge_in_min_words` in `business.yaml` |
 | Agent interrupts itself | Use headphones; echo from speakers reaches the mic |
+| Voice sounds flat or robotic (ElevenLabs) | Lower `ELEVENLABS_STABILITY` (e.g. 0.3); try `ELEVENLABS_MODEL_ID=eleven_turbo_v2_5`; pick a conversational voice |
+| Too many "hmm"s, or none | Change `voice.thinking_filler_ms` in `business.yaml` (higher = fewer, 0 = off) or edit `voice.thinking_fillers` |
 | Choppy audio | Check the TTS first audio column; try another voice or model |
 | `fetch failed` behind a corporate proxy | Run with `NODE_USE_ENV_PROXY=1` (Node 22.21 or newer) so Node uses `HTTPS_PROXY` |
 

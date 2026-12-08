@@ -25,9 +25,31 @@ export class ElevenLabsTTS implements TTSProvider {
   readonly sampleRate = 24000;
   constructor(private readonly options: ElevenLabsOptions) {}
 
-  async *synthesize(text: string, { signal, previousText }: TTSOptions): AsyncIterable<PcmChunk> {
+  /** Turned off for this process if the API rejects request stitching (e.g. a model without it). */
+  private stitching = true;
+
+  async *synthesize(text: string, { signal, previousText, turnContext }: TTSOptions): AsyncIterable<PcmChunk> {
+    // Request stitching: passing the IDs of this reply's earlier sentences makes ElevenLabs continue
+    // the same intonation instead of starting each sentence fresh.
+    const ids = (turnContext?.elevenlabsRequestIds as string[] | undefined) ?? [];
+    let res = await this.request(text, signal, previousText, this.stitching ? ids.slice(-3) : []);
+    if (!res.ok && (res.status === 400 || res.status === 422) && this.stitching && ids.length) {
+      this.stitching = false;
+      await res.body?.cancel();
+      res = await this.request(text, signal, previousText, []);
+    }
+    if (!res.ok || !res.body) {
+      const detail = await res.text().catch(() => "");
+      throw new Error(`ElevenLabs TTS failed: HTTP ${res.status} ${detail.slice(0, 300)}`);
+    }
+    const requestId = res.headers.get("request-id");
+    if (turnContext && requestId) turnContext.elevenlabsRequestIds = [...ids, requestId];
+    yield* evenPcm(res.body as unknown as AsyncIterable<Uint8Array>);
+  }
+
+  private request(text: string, signal: AbortSignal, previousText: string | undefined, previousRequestIds: string[]) {
     const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.options.voiceId)}/stream?output_format=pcm_${this.sampleRate}`;
-    const res = await fetch(url, {
+    return fetch(url, {
       method: "POST",
       signal,
       headers: { "xi-api-key": this.options.apiKey, "Content-Type": "application/json" },
@@ -35,6 +57,7 @@ export class ElevenLabsTTS implements TTSProvider {
         text,
         model_id: this.options.modelId ?? "eleven_flash_v2_5",
         previous_text: previousText || undefined,
+        previous_request_ids: previousRequestIds.length ? previousRequestIds : undefined,
         voice_settings: {
           stability: this.options.stability ?? 0.4,
           similarity_boost: this.options.similarityBoost ?? 0.75,
@@ -44,10 +67,5 @@ export class ElevenLabsTTS implements TTSProvider {
         },
       }),
     });
-    if (!res.ok || !res.body) {
-      const detail = await res.text().catch(() => "");
-      throw new Error(`ElevenLabs TTS failed: HTTP ${res.status} ${detail.slice(0, 300)}`);
-    }
-    yield* evenPcm(res.body as unknown as AsyncIterable<Uint8Array>);
   }
 }

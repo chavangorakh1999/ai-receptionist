@@ -66,6 +66,11 @@ export interface TTSOptions {
   /** Text already spoken in this turn, for prosody continuity where supported. */
   previousText?: string;
   language?: string;
+  /**
+   * A scratch object shared by every sentence of one reply. Providers may keep state in it
+   * (e.g. request IDs) so the sentences sound like one continuous utterance.
+   */
+  turnContext?: Record<string, unknown>;
 }
 
 export interface TTSProvider {

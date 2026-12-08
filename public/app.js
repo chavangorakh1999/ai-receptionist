@@ -247,7 +247,7 @@ function addMetrics(m, heard) {
   row.id = `metrics-${m.turnId}`;
   const cells = [
     m.turnId,
-    m.kind + (m.interrupted ? " (cut)" : ""),
+    m.kind + (m.fillerMs !== undefined ? ` (hmm at ${m.fillerMs})` : "") + (m.interrupted ? " (cut)" : ""),
     m.llmFirstTokenMs ?? "—",
     m.firstChunkMs ?? "—",
     m.ttsFirstAudioMs ?? "—",

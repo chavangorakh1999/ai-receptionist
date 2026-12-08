@@ -44,3 +44,6 @@ voice:
   reprompt: "Hello? Are you still there?"
   goodbye: "Okay, I'll let you go. Call us back any time. Bye!"
   error_reply: "Sorry, I didn't quite catch that. Could you say it again?"
+  # Played when a reply takes longer than thinking_filler_ms, like a person's "hmm" (0 turns it off).
+  thinking_fillers: ["Hmm…", "Umm…", "Mm…"]
+  thinking_filler_ms: 700

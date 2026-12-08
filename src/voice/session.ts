@@ -50,6 +50,8 @@ export interface TurnMetrics {
   firstChunkMs?: number;
   ttsFirstAudioMs?: number;
   firstAudioMs?: number;
+  /** When a thinking sound ("hmm…") started playing, if one was used. */
+  fillerMs?: number;
   totalMs: number;
   audioMs: number;
   chars: number;
@@ -57,6 +59,7 @@ export interface TurnMetrics {
 }
 
 interface Segment {
+  /** Empty for a thinking sound, which is heard but not part of the reply. */
   text: string;
   audioMs: number;
 }
@@ -77,7 +80,9 @@ interface Turn {
   interrupted: boolean;
   serverDone: boolean;
   historyIndex?: number;
-  marks: { llmFirstToken?: number; firstChunk?: number; ttsFirstAudio?: number; firstAudio?: number };
+  marks: { llmFirstToken?: number; firstChunk?: number; ttsFirstAudio?: number; firstAudio?: number; filler?: number };
+  fillerTimer?: NodeJS.Timeout;
+  usedFiller?: boolean;
   clearTimer?: NodeJS.Timeout;
 }
 
@@ -114,6 +119,10 @@ export class VoiceSession {
   private silencePrompts = 0;
   private consecutiveFailures = 0;
   private closed = false;
+  /** Pre-rendered thinking sounds, so they can play instantly. */
+  private fillers: { text: string; audio: PcmChunk[] }[] = [];
+  private lastFiller?: string;
+  private lastTurnUsedFiller = false;
 
   constructor(options: VoiceSessionOptions) {
     this.config = options.config;
@@ -153,6 +162,53 @@ export class VoiceSession {
     });
     this.log.info({ providers: [this.providers.stt.id, this.providers.llm.id, this.providers.tts.id] }, "call started");
     void this.runTurn({ kind: "greeting", fixedText: this.config.agent.greeting });
+    void this.prepareFillers();
+  }
+
+  /** Render the thinking sounds once per call in the background; a failure just means no fillers. */
+  private async prepareFillers(): Promise<void> {
+    if (this.config.voice.thinking_filler_ms <= 0) return;
+    const signal = AbortSignal.timeout(10000);
+    for (const text of this.config.voice.thinking_fillers) {
+      if (this.closed) return;
+      try {
+        const audio: PcmChunk[] = [];
+        for await (const chunk of this.providers.tts.synthesize(text, { signal })) audio.push(chunk);
+        if (audio.length) this.fillers.push({ text, audio });
+      } catch (err) {
+        this.log.warn({ err, text }, "could not prepare thinking sound");
+      }
+    }
+  }
+
+  /** Play a thinking sound while the reply is still being prepared (a person's "hmm…"). */
+  private playFiller(turn: Turn): void {
+    if (turn.abort.signal.aborted || turn.sentAudioMs > 0 || this.lastTurnUsedFiller) return;
+    const fresh = this.fillers.filter((f) => f.text !== this.lastFiller);
+    const choices = fresh.length ? fresh : this.fillers;
+    const filler = choices[Math.floor(Math.random() * choices.length)];
+    if (!filler) return;
+    this.lastFiller = filler.text;
+    turn.usedFiller = true;
+    turn.marks.filler = performance.now() - turn.startedAt;
+    const segment: Segment = { text: "", audioMs: 0 };
+    turn.segments.push(segment);
+    this.startAudio(turn);
+    for (const chunk of filler.audio) {
+      const ms = pcmDurationMs(chunk, this.providers.tts.sampleRate);
+      segment.audioMs += ms;
+      turn.sentAudioMs += ms;
+      this.transport.sendAudio(chunk);
+    }
+  }
+
+  private startAudio(turn: Turn): void {
+    if (turn.firstAudioSentAt !== undefined) return;
+    turn.firstAudioSentAt = performance.now();
+    this.transport.sendJson({ type: "audio_start", turnId: turn.id });
+    this.playingTurn = turn;
+    this.clientPlaying = true;
+    this.setState("speaking");
   }
 
   /** Microphone audio from the browser: PCM16 mono at INPUT_SAMPLE_RATE. */
@@ -314,6 +370,10 @@ export class VoiceSession {
     }
     this.setState("thinking");
 
+    if (input.fixedText === undefined && this.config.voice.thinking_filler_ms > 0) {
+      turn.fillerTimer = setTimeout(() => this.playFiller(turn), this.config.voice.thinking_filler_ms);
+    }
+    const turnContext: Record<string, unknown> = {};
     const queue = new AsyncQueue<string>();
     const chunker = new SentenceChunker();
     const elapsed = () => performance.now() - turn.startedAt;
@@ -347,29 +407,25 @@ export class VoiceSession {
     const consumer = (async () => {
       for await (const sentence of queue) {
         if (signal.aborted) return;
-        const previousText = turn.segments.map((s) => s.text).join(" ");
+        const previousText = replyText(turn.segments);
         const ttsStartedAt = performance.now();
         let segment: Segment | undefined;
         for await (const chunk of this.providers.tts.synthesize(sentence, {
           signal,
           previousText,
           language: this.config.agent.languages[0],
+          turnContext,
         })) {
           if (signal.aborted) return;
           if (!segment) {
+            clearTimeout(turn.fillerTimer);
             segment = { text: sentence, audioMs: 0 };
             turn.segments.push(segment);
             turn.marks.ttsFirstAudio ??= performance.now() - ttsStartedAt;
             this.transport.sendJson({ type: "assistant_sentence", turnId: turn.id, text: sentence });
           }
-          if (turn.firstAudioSentAt === undefined) {
-            turn.firstAudioSentAt = performance.now();
-            turn.marks.firstAudio = elapsed();
-            this.transport.sendJson({ type: "audio_start", turnId: turn.id });
-            this.playingTurn = turn;
-            this.clientPlaying = true;
-            this.setState("speaking");
-          }
+          turn.marks.firstAudio ??= elapsed();
+          this.startAudio(turn);
           const ms = pcmDurationMs(chunk, this.providers.tts.sampleRate);
           segment.audioMs += ms;
           turn.sentAudioMs += ms;
@@ -379,6 +435,8 @@ export class VoiceSession {
     })();
 
     const [produced, consumed] = await Promise.allSettled([producer, consumer]);
+    clearTimeout(turn.fillerTimer);
+    if (input.kind === "reply") this.lastTurnUsedFiller = Boolean(turn.usedFiller);
     let failed = false;
     for (const result of [produced, consumed]) {
       if (result.status === "rejected" && !isAbortError(result.reason) && !signal.aborted) {
@@ -395,7 +453,7 @@ export class VoiceSession {
     turn.serverDone = true;
     if (this.turn === turn) this.turn = undefined;
 
-    const finalText = turn.segments.map((s) => s.text).join(" ").trim();
+    const finalText = replyText(turn.segments);
     if (finalText) {
       turn.historyIndex = this.history.push({ role: "assistant", content: finalText }) - 1;
       this.log.info({ turnId: turn.id, text: finalText }, "agent");
@@ -403,7 +461,7 @@ export class VoiceSession {
     this.transport.sendJson({ type: "agent_done", turnId: turn.id });
     this.emitMetrics(turn);
 
-    if (failed && turn.sentAudioMs === 0 && input.fixedText === undefined) {
+    if (failed && !replyText(turn.segments) && input.fixedText === undefined) {
       // A caller on the phone never sees an error message: say something instead of going silent.
       this.consecutiveFailures++;
       this.clientPlaying = false;
@@ -457,11 +515,14 @@ export class VoiceSession {
     target.interrupted = true;
     target.finished = true;
     target.abort.abort();
+    clearTimeout(target.fillerTimer);
     if (this.turn === target) this.turn = undefined;
     if (this.playingTurn === target) this.playingTurn = undefined;
     this.clientPlaying = false;
 
-    if (target.sentAudioMs === 0) {
+    if (!replyText(target.segments)) {
+      // At most a thinking sound was played: stop it, nothing to record.
+      if (target.sentAudioMs > 0) this.transport.sendJson({ type: "clear", turnId: target.id });
       // The caller heard nothing of this turn. Withdraw the user message it answered so it
       // merges with what the caller is saying now, instead of leaving an unanswered turn.
       if (target.userText !== undefined) {
@@ -536,6 +597,7 @@ export class VoiceSession {
       firstChunkMs: r(turn.marks.firstChunk),
       ttsFirstAudioMs: r(turn.marks.ttsFirstAudio),
       firstAudioMs: r(turn.marks.firstAudio),
+      fillerMs: r(turn.marks.filler),
       totalMs: Math.round(performance.now() - turn.startedAt),
       audioMs: Math.round(turn.sentAudioMs),
       chars: turn.text.length,
@@ -544,6 +606,15 @@ export class VoiceSession {
     this.transport.sendJson({ type: "metrics", metrics });
     this.log.info({ metrics }, "turn metrics");
   }
+}
+
+/** What the agent said in a turn, without thinking sounds. */
+function replyText(segments: readonly Segment[]): string {
+  return segments
+    .map((s) => s.text)
+    .filter(Boolean)
+    .join(" ")
+    .trim();
 }
 
 function normalizeWords(text: string): string[] {
@@ -560,7 +631,7 @@ export function spokenText(segments: readonly Segment[], heardMs: number): strin
   let elapsed = 0;
   for (const segment of segments) {
     if (elapsed + segment.audioMs <= heardMs) {
-      parts.push(segment.text);
+      if (segment.text) parts.push(segment.text);
       elapsed += segment.audioMs;
       continue;
     }

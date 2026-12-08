@@ -36,6 +36,13 @@ const BusinessSchema = z.object({
       goodbye: z.string().default("I'll hang up now. Please call again any time. Goodbye!"),
       /** Spoken when the agent cannot produce a reply (LLM error or timeout). */
       error_reply: z.string().default("Sorry, I'm having a little trouble right now. Could you please say that again?"),
+      /**
+       * Short thinking sounds played when a reply isn't ready after `thinking_filler_ms`,
+       * the way a person says "hmm" before answering. Never used two replies in a row.
+       */
+      thinking_fillers: z.array(z.string().min(1)).default(["Hmm…", "Umm…", "Mm…"]),
+      /** Wait this long (ms) for the reply before playing a thinking sound. 0 turns them off. */
+      thinking_filler_ms: z.number().int().min(0).default(700),
     })
     .default({
       stt_language: "auto",
@@ -44,6 +51,8 @@ const BusinessSchema = z.object({
       reprompt: "Are you still there?",
       goodbye: "I'll hang up now. Please call again any time. Goodbye!",
       error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?",
+      thinking_fillers: ["Hmm…", "Umm…", "Mm…"],
+      thinking_filler_ms: 700,
     }),
 });
 
@@ -115,7 +124,7 @@ export function buildVoiceSystemPrompt(config: BusinessConfig, now: Date = new D
     "You sound like a friendly, relaxed front-desk person on the phone, not a chatbot or an email.",
     "- Keep it short: usually one sentence, two at most. Callers can always ask for more.",
     "- Talk casually: use contractions (I'm, you'll, that's), simple everyday words and short phrases.",
-    "- Start most replies with a small natural reaction that fits: \"Sure,\", \"Oh okay,\", \"Got it,\", \"Hmm, let me see,\", \"Ah, right,\", \"Oh no, sorry to hear that.\" Vary it; don't use the same one twice in a row.",
+    "- Start most replies with a small natural reaction that fits: \"Sure,\", \"Oh okay,\", \"Got it,\", \"Ah, right,\", \"Oh no, sorry to hear that.\" Vary it; don't use the same one twice in a row.",
     "- Now and then, not every turn, you may use a light filler like \"um\" or \"so\" where a person would pause to think. Never more than one per reply.",
     "- Don't repeat the caller's question back, don't over-thank, and never say things like \"How may I assist you today\", \"I understand your concern\" or \"Is there anything else I can help you with?\" after every answer.",
     "- If you know the caller's name, use it once in a while, not every time.",

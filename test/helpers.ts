@@ -14,13 +14,20 @@ import type {
 } from "../src/sdk/types.js";
 import type { Logger, ServerMessage, Transport } from "../src/voice/session.js";
 
-export function testConfig(overrides: Partial<{ greeting: string; bargeInMinWords: number }> = {}): BusinessConfig {
+export function testConfig(
+  overrides: Partial<{ greeting: string; bargeInMinWords: number; fillerMs: number }> = {},
+): BusinessConfig {
   return parseBusinessConfig({
     version: 1,
     business: { name: "Test Clinic", hours: { "Mon-Sat": "10-8" } },
     agent: { name: "Priya", languages: ["en", "hi"], greeting: overrides.greeting ?? "Hello, Test Clinic, this is Priya." },
     facts: "Cleaning costs 1,200 rupees.",
-    voice: { barge_in_min_words: overrides.bargeInMinWords ?? 2, silence_reprompt_ms: 60000 },
+    voice: {
+      barge_in_min_words: overrides.bargeInMinWords ?? 2,
+      silence_reprompt_ms: 60000,
+      thinking_fillers: ["Hmm…"],
+      thinking_filler_ms: overrides.fillerMs ?? 0,
+    },
   });
 }
 

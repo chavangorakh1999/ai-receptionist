@@ -179,4 +179,67 @@ describe("spokenText", () => {
   it("returns nothing when nothing was heard", () => {
     expect(spokenText(segments, 0)).toBe("");
   });
+
+  describe("thinking sound", () => {
+    function slowSetup(firstTokenDelayMs: number) {
+      const stt = new FakeSTT();
+      const transport = new RecordingTransport();
+      const llm = new FakeLLM("We are open from ten to eight.", firstTokenDelayMs);
+      const session = new VoiceSession({
+        config: testConfig({ fillerMs: 40 }),
+        providers: { stt, llm, tts: new FakeTTS() },
+        transport,
+        logger: silentLogger,
+        clearAckTimeoutMs: 200,
+      });
+      return { stt, llm, tts: new FakeTTS(), transport, session };
+    }
+    async function ask(ctx: ReturnType<typeof slowSetup>, text: string, doneCount: number) {
+      ctx.stt.emit({ type: "final", text });
+      ctx.stt.emit({ type: "end_of_turn" });
+      await waitFor(() => ctx.transport.of("agent_done").length === doneCount);
+      ctx.session.handleMessage({ type: "playback_idle" });
+      await waitFor(() => ctx.session.currentState === "listening");
+      return ctx.transport.of("metrics").at(-1)!.metrics;
+    }
+
+    it("plays when the reply is slow, keeps it out of history, and never twice in a row", async () => {
+      const ctx = slowSetup(150);
+      await startAndFinishGreeting(ctx);
+
+      const first = await ask(ctx, "What are your hours?", 2);
+      expect(first.fillerMs).toBeTypeOf("number");
+      expect(first.fillerMs!).toBeLessThan(first.firstAudioMs!);
+      expect(ctx.transport.of("audio_start").filter((m) => m.turnId === first.turnId)).toHaveLength(1);
+      expect(ctx.session.transcript.at(-1)).toEqual({ role: "assistant", content: "We are open from ten to eight." });
+
+      const second = await ask(ctx, "And on Sunday?", 3);
+      expect(second.fillerMs).toBeUndefined();
+
+      const third = await ask(ctx, "Thanks.", 4);
+      expect(third.fillerMs).toBeTypeOf("number");
+    });
+
+    it("does not play when the reply is quick", async () => {
+      const ctx = slowSetup(0);
+      await startAndFinishGreeting(ctx);
+      const metrics = await ask(ctx, "What are your hours?", 2);
+      expect(metrics.fillerMs).toBeUndefined();
+    });
+
+    it("an interruption during the thinking sound keeps the caller's words for the next reply", async () => {
+      const ctx = slowSetup(300);
+      await startAndFinishGreeting(ctx);
+      ctx.stt.emit({ type: "final", text: "What are your hours" });
+      ctx.stt.emit({ type: "end_of_turn" });
+      await waitFor(() => ctx.transport.of("metrics").length === 1 && ctx.transport.audioBytes > 0 && ctx.session.currentState === "speaking");
+      ctx.stt.emit({ type: "final", text: "on Saturday?" });
+      ctx.stt.emit({ type: "end_of_turn" });
+      await waitFor(() => ctx.transport.of("agent_done").length === 2);
+
+      expect(ctx.transport.of("clear")).toHaveLength(1);
+      expect(ctx.llm.calls.at(-1)!.at(-1)).toEqual({ role: "user", content: "What are your hours on Saturday?" });
+      expect(ctx.session.transcript.filter((m) => m.role === "assistant")).toHaveLength(2);
+    });
+  });
 });
