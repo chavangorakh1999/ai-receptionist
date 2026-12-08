@@ -180,6 +180,29 @@ describe("Transcribe", () => {
   });
 });
 
+describe("Transcribe start-up", () => {
+  it("returns from open() before Transcribe answers, so audio can flow first", async () => {
+    // A fake Transcribe that only answers after it has received the first audio chunk.
+    const client = {
+      async send(command: StartStreamTranscriptionCommand) {
+        const audio = command.input.AudioStream![Symbol.asyncIterator]();
+        await audio.next();
+        return {
+          TranscriptResultStream: (async function* () {
+            yield { TranscriptEvent: { Transcript: { Results: [{ ResultId: "r1", IsPartial: false, Alternatives: [{ Transcript: "hello" }] }] } } };
+          })(),
+        } as never;
+      },
+    };
+    const events: STTEvent[] = [];
+    const stt = new AwsTranscribeSTT({ region: "ap-south-1", client });
+    const stream = await stt.open({ language: "en", languages: ["en"], sampleRate: 16000, onEvent: (e) => events.push(e) });
+    stream.write(Buffer.alloc(640));
+    await waitFor(() => events.some((e) => e.type === "final"));
+    await stream.close();
+  });
+});
+
 describe("provider selection", () => {
   it("defaults to AWS and explains what is missing", () => {
     expect(() => createProviders({ AWS_REGION: "ap-south-1" })).toThrow(/BEDROCK_MODEL_ID/);

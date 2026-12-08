@@ -73,7 +73,8 @@ export class AwsTranscribeSTT implements STTProvider {
     }
 
     const abort = new AbortController();
-    const response = await this.client.send(new StartStreamTranscriptionCommand(input), { abortSignal: abort.signal });
+    // Not awaited: Transcribe may wait for audio before answering, and audio is only written once open() returns.
+    const responsePromise = this.client.send(new StartStreamTranscriptionCommand(input), { abortSignal: abort.signal });
 
     let closing = false;
     let lastVoiceAt = 0;
@@ -90,6 +91,7 @@ export class AwsTranscribeSTT implements STTProvider {
     // Read transcripts.
     void (async () => {
       try {
+        const response = await responsePromise;
         for await (const event of response.TranscriptResultStream ?? []) {
           for (const result of event.TranscriptEvent?.Transcript?.Results ?? []) {
             const id = result.ResultId ?? "";

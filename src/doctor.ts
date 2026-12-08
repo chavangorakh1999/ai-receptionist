@@ -11,7 +11,16 @@ let failures = 0;
 
 async function check(name: string, fn: () => Promise<string>): Promise<void> {
   try {
-    ok(`${name}: ${await fn()}`);
+    // A check that hangs (e.g. a network that blocks HTTP/2) should fail, not freeze the doctor.
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("no answer within 20 s (a firewall or proxy may be blocking it)")), 20000);
+    });
+    try {
+      ok(`${name}: ${await Promise.race([fn(), timedOut])}`);
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (err) {
     failures++;
     bad(`${name}: ${(err as Error).message}`);
@@ -134,11 +143,14 @@ if (usesAws) {
           if (e.type === "error") failure = e.error;
         },
       });
-      for (let i = 0; i < 50; i++) stream.write(Buffer.alloc(640)); // 1 s of silence
-      await new Promise((r) => setTimeout(r, 1500));
+      // 3 s of silence, sent in real time like a caller's mic.
+      for (let i = 0; i < 150 && !failure; i++) {
+        stream.write(Buffer.alloc(640));
+        await new Promise((r) => setTimeout(r, 20));
+      }
       await stream.close();
       if (failure) throw failure;
-      return "stream opened and accepted audio";
+      return "stream opened and accepted 3 s of audio";
     });
   }
 }
