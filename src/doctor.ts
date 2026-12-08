@@ -2,6 +2,7 @@ import "dotenv/config";
 import { resolve } from "node:path";
 import { loadBusinessConfig, sttLanguage } from "./config/business.js";
 import { awsRegion, choices, createProviders } from "./plugins/registry.js";
+import { AwsTranscribeSTT } from "./plugins/stt-aws-transcribe.js";
 
 /** Checks config and keys, then makes one cheap request to each provider. */
 const ok = (msg: string) => console.log(`  ✔ ${msg}`);
@@ -95,6 +96,14 @@ if (usesAws) {
     });
   }
 
+  if (credentialsOk && chosen.llm === "bedrock" && !env.BEDROCK_MODEL_ID) {
+    await check("Bedrock models you can use", async () => {
+      const lines = await suggestBedrockModels(env.BEDROCK_REGION || region);
+      console.log(lines.map((l) => `      ${l}`).join("\n"));
+      throw new Error("pick one of the IDs above and set BEDROCK_MODEL_ID in .env (smaller models answer faster)");
+    });
+  }
+
   if (credentialsOk && chosen.tts === "aws-polly") {
     await check("Polly voice", async () => {
       const { PollyClient, DescribeVoicesCommand } = await import("@aws-sdk/client-polly");
@@ -111,7 +120,8 @@ if (usesAws) {
 
   if (credentialsOk && chosen.stt === "aws-transcribe") {
     await check("Transcribe streaming", async () => {
-      const { stt } = createProviders(env);
+      // Built directly so a problem with another provider (e.g. no Bedrock model yet) doesn't hide this check.
+      const stt = new AwsTranscribeSTT({ region });
       let failure: Error | undefined;
       const stream = await stt.open({
         language: "multi",
@@ -128,6 +138,40 @@ if (usesAws) {
       return "stream opened and accepted audio";
     });
   }
+}
+
+/** Text models in the region that can stream, as inference profile IDs where the model needs one. */
+async function suggestBedrockModels(region: string): Promise<string[]> {
+  const { BedrockClient, ListFoundationModelsCommand, ListInferenceProfilesCommand } = await import(
+    "@aws-sdk/client-bedrock"
+  );
+  const client = new BedrockClient({ region });
+  const { modelSummaries = [] } = await client.send(new ListFoundationModelsCommand({ byOutputModality: "TEXT" }));
+  const chat = modelSummaries.filter(
+    (m) =>
+      m.responseStreamingSupported &&
+      m.modelLifecycle?.status === "ACTIVE" &&
+      (m.inputModalities ?? []).includes("TEXT") &&
+      !/embed|rerank|guard/i.test(m.modelId ?? ""),
+  );
+  const profiles: { inferenceProfileId?: string; models?: { modelArn?: string }[] }[] = [];
+  let nextToken: string | undefined;
+  do {
+    const page = await client.send(new ListInferenceProfilesCommand({ nextToken, maxResults: 100 }));
+    profiles.push(...(page.inferenceProfileSummaries ?? []));
+    nextToken = page.nextToken;
+  } while (nextToken);
+
+  const ids: string[] = [];
+  for (const m of chat) {
+    if (m.inferenceTypesSupported?.includes("ON_DEMAND")) ids.push(`${m.modelId}   (${m.providerName})`);
+    else {
+      const profile = profiles.find((p) => p.models?.some((pm) => pm.modelArn?.endsWith(`/${m.modelId}`)));
+      if (profile?.inferenceProfileId) ids.push(`${profile.inferenceProfileId}   (${m.providerName})`);
+    }
+  }
+  if (!ids.length) throw new Error(`no streaming text models found in ${region}; try BEDROCK_REGION=us-east-1`);
+  return ids.sort();
 }
 
 console.log(failures ? `\n${failures} problem(s) found.\n` : "\nAll good. Run `npm run dev` and open the page.\n");

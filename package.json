@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock": "^3.1186.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1186.0",
     "@aws-sdk/client-polly": "^3.1186.0",
     "@aws-sdk/client-sts": "^3.1186.0",
