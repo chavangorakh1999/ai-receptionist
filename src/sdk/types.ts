@@ -41,9 +41,33 @@ export interface STTProvider {
 
 // ---------------------------------------------------------------- LLM
 
+/** A tool call the model asked for. `input` is the parsed JSON arguments. */
+export interface ToolCall {
+  type: "tool_call";
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
 export interface ChatMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /** assistant: tools the model called in this message. */
+  toolCalls?: ToolCall[];
+  /** tool: which call this is the result of. */
+  toolCallId?: string;
+  /** tool: the tool's name. */
+  name?: string;
+  /** tool: the call failed or was refused. */
+  isError?: boolean;
+}
+
+/** A tool offered to the model. */
+export interface ToolSpec {
+  name: string;
+  description: string;
+  /** JSON Schema for the arguments. */
+  inputSchema: Record<string, unknown>;
 }
 
 export interface LLMStreamOptions {
@@ -51,12 +75,17 @@ export interface LLMStreamOptions {
   signal: AbortSignal;
   maxTokens?: number;
   temperature?: number;
+  /** Tools the model may call. Providers without tool support ignore them. */
+  tools?: ToolSpec[];
 }
 
 export interface LLMProvider {
   readonly id: string;
-  /** Yields text deltas. Must stop promptly when `signal` aborts. */
-  stream(options: LLMStreamOptions): AsyncIterable<string>;
+  /**
+   * Yields text deltas as strings and, at the point the model finishes one, complete tool calls.
+   * Must stop promptly when `signal` aborts.
+   */
+  stream(options: LLMStreamOptions): AsyncIterable<string | ToolCall>;
 }
 
 // ---------------------------------------------------------------- TTS

@@ -76,6 +76,29 @@ You can mix real and mock providers. For example, `STT_PROVIDER=mock` with a rea
 
 Edit [`business.yaml`](business.yaml): the name, hours, greeting, languages, facts, and voice settings such as barge-in sensitivity and silence timeouts. Changes apply to the next call; no restart is needed.
 
+## Tools over MCP
+
+The receptionist uses your business's systems (calendar, CRM, booking software) through [MCP](https://modelcontextprotocol.io) servers listed in [`mcp.yaml`](mcp.yaml). Out of the box it starts a **demo clinic calendar** (`examples/demo-calendar`), so you can try booking straight away:
+
+- "Do you have anything tomorrow evening?" → she says "let me check", looks it up and offers times.
+- "Book a cleaning at 4 for Rahul, my number is 98765 43210" → she reads the details back ("So that's a cleaning on Friday, 11 December at 4 pm for Rahul… Shall I book it?") and books only after you say yes.
+- "What bookings do I have?" or "Cancel my booking" work the same way.
+
+The demo keeps bookings in memory until you restart the server.
+
+Every tool call passes a **policy engine** before it runs:
+
+| Policy | What happens |
+| --- | --- |
+| `auto` | Runs straight away (lookups) |
+| `auto_notify` | Runs, then the agent tells the caller what it did |
+| `confirm` | The server reads the exact details back to the caller (from your `confirm` template) and runs the tool only if the caller's next reply is a clear yes and the details are unchanged. The model can't confirm on the caller's behalf |
+| `deny` | Never shown to the model. Any tool you don't list is denied |
+
+Also enforced: arguments are checked against the tool's schema, limits per call (`limits` in `mcp.yaml`), timeouts, no automatic retry of bookings that time out (the caller is told the staff will confirm), and tool output is passed to the model as data, never as instructions.
+
+To use your own system, replace the `calendar` server in `mcp.yaml` with yours: `stdio` for a local command, or `http` with a `url` (and `auth: bearer_env:VAR` for a token in `.env`). Then list the tools you want, with a policy, a clear `alias` and `description`, and a `confirm` sentence per language for anything that changes data. `npm run doctor` shows what is connected and exposed. Delete `mcp.yaml` to run without tools (the agent then takes messages).
+
 ## Tuning
 
 | Symptom | Try |
@@ -126,7 +149,7 @@ npm run typecheck
 
 ## Roadmap
 
-1. **Voice spike** (this): a natural browser call, with latency measured for each stage
-2. Agent core: conversation state, outcome guard, MCP tools with a policy engine, knowledge, Postgres
+1. **Voice spike**: a natural browser call, with latency measured for each stage (done)
+2. **Agent core** (in progress): MCP tools with a policy engine (done); next, conversation state, outcome guard, knowledge, Postgres
 3. First real call: phone provider, WhatsApp, transfer, missed-call follow-up, inbox
 4. Open-source 0.1, then a hosted version

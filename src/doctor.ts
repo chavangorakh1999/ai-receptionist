@@ -1,6 +1,8 @@
 import "dotenv/config";
 import { resolve } from "node:path";
 import { loadBusinessConfig, sttLanguage } from "./config/business.js";
+import { loadMcpConfig } from "./mcp/config.js";
+import { McpHost } from "./mcp/host.js";
 import { awsRegion, choices, createProviders } from "./plugins/registry.js";
 import { AwsTranscribeSTT } from "./plugins/stt-aws-transcribe.js";
 
@@ -188,6 +190,28 @@ async function suggestBedrockModels(region: string): Promise<string[]> {
   if (!ids.length) throw new Error(`no streaming text models found in ${region}; try BEDROCK_REGION=us-east-1`);
   return ids.sort();
 }
+
+const mcpPath = resolve(env.MCP_CONFIG ?? "mcp.yaml");
+await check("MCP tools", async () => {
+  const mcp = loadMcpConfig(mcpPath);
+  if (!mcp) return "no mcp.yaml, so the agent has no tools (it takes messages instead)";
+  const quiet = { info() {}, warn() {}, error() {} };
+  const host = new McpHost(mcp, quiet);
+  try {
+    await host.connect();
+    const lines = host.servers.map((s) =>
+      s.connected
+        ? `${s.name}: connected, exposes ${s.tools.join(", ") || "nothing"}${s.hidden.length ? ` (hidden: ${s.hidden.join(", ")})` : ""}`
+        : `${s.name}: NOT connected (${s.error ?? "unknown error"})`,
+    );
+    console.log(lines.map((l) => `      ${l}`).join("\n"));
+    const down = host.servers.filter((s) => !s.connected).length;
+    if (down) throw new Error(`${down} MCP server(s) could not be reached`);
+    return `${host.tools.length} tool(s) ready: ${host.tools.map((t) => `${t.name} (${t.rule.policy})`).join(", ")}`;
+  } finally {
+    await host.close();
+  }
+});
 
 console.log(failures ? `\n${failures} problem(s) found.\n` : "\nAll good. Run `npm run dev` and open the page.\n");
 process.exit(failures ? 1 : 0);

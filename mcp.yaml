@@ -1,0 +1,53 @@
+# MCP servers the receptionist may use, and a policy for each tool.
+#   auto         run silently (lookups)
+#   auto_notify  run, then tell the caller
+#   confirm      the details are read back to the caller; it runs only after they say yes
+#   deny         never shown to the model (the default for any tool not listed)
+#
+# This file starts the demo clinic calendar in examples/demo-calendar, so booking works
+# out of the box. Replace it with your real calendar or CRM MCP server.
+servers:
+  calendar:
+    transport: stdio
+    command: npx
+    args: [tsx, examples/demo-calendar/server.ts]
+    env:
+      DEMO_TIMEZONE: Asia/Kolkata
+    tools:
+      find_slots:
+        policy: auto
+        alias: check_availability
+        description: Free appointment times on a date (YYYY-MM-DD). Leave the date out for the next open day.
+        cache_ttl: 20
+      find_bookings:
+        policy: auto
+        alias: find_my_bookings
+        description: The caller's upcoming bookings, by their phone number.
+      create_booking:
+        policy: confirm
+        alias: book_appointment
+        confirm:
+          en: "So that's a {service} on {date} at {time} for {name}, and your number is {phone}. Shall I book it?"
+          hi: "तो {name} जी, {date} को {time} {service}, और आपका नंबर {phone}। बुक कर दूँ?"
+      cancel_booking:
+        policy: confirm
+        alias: cancel_appointment
+        confirm:
+          en: "Just to confirm, you'd like me to cancel booking {booking_id}?"
+          hi: "बस कन्फ़र्म कर लूँ, बुकिंग {booking_id} कैंसल कर दूँ?"
+      "*":
+        policy: deny
+
+  # A remote server over streamable HTTP, with a token from .env:
+  # crm:
+  #   transport: http
+  #   url: https://crm.example.com/mcp
+  #   auth: bearer_env:CRM_MCP_TOKEN
+  #   tools:
+  #     create_lead: { policy: auto_notify }
+
+limits:
+  max_rounds_per_turn: 3         # model ↔ tool round trips before answering
+  max_calls_per_conversation: 20
+  max_writes_per_conversation: 3 # bookings/cancellations per call
+  confirm_ttl_seconds: 120       # how long a read-back stays valid

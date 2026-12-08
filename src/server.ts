@@ -5,6 +5,9 @@ import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { loadBusinessConfig } from "./config/business.js";
+import { loadMcpConfig } from "./mcp/config.js";
+import { ToolGate } from "./mcp/gate.js";
+import { McpHost } from "./mcp/host.js";
 import { ConfigError, createProviders } from "./plugins/registry.js";
 import { VoiceSession, type ClientMessage } from "./voice/session.js";
 
@@ -12,12 +15,14 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const host = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? 3000);
 const configPath = resolve(process.env.BUSINESS_CONFIG ?? join(root, "business.yaml"));
+const mcpPath = resolve(process.env.MCP_CONFIG ?? join(root, "mcp.yaml"));
 
 function startupCheck() {
   try {
     const config = loadBusinessConfig(configPath);
     const providers = createProviders();
-    return { config, providers };
+    const mcp = loadMcpConfig(mcpPath);
+    return { config, providers, mcp };
   } catch (err) {
     if (err instanceof ConfigError || err instanceof Error) {
       console.error(`\n✖ ${err.message}\n\nCopy .env.example to .env and fill it in, or run \`npm run mock\` to try it without keys.\n`);
@@ -27,7 +32,7 @@ function startupCheck() {
   }
 }
 
-const { config: initialConfig, providers: initialProviders } = startupCheck();
+const { config: initialConfig, providers: initialProviders, mcp: mcpConfig } = startupCheck();
 
 const app = Fastify({
   logger: {
@@ -39,7 +44,17 @@ const app = Fastify({
 await app.register(fastifyWebsocket, { options: { maxPayload: 1 << 20 } });
 await app.register(fastifyStatic, { root: join(root, "public") });
 
-app.get("/health", async () => ({ ok: true }));
+// MCP servers are connected once and shared by every call; each call gets its own policy engine.
+const mcpHost = mcpConfig ? new McpHost(mcpConfig, app.log) : undefined;
+if (mcpHost) {
+  await mcpHost.connect();
+  for (const s of mcpHost.servers) {
+    if (s.connected) app.log.info({ server: s.name, tools: s.tools, hidden: s.hidden }, "MCP tools exposed");
+  }
+}
+app.addHook("onClose", async () => mcpHost?.close());
+
+app.get("/health", async () => ({ ok: true, mcp: mcpHost?.servers.map((s) => ({ name: s.name, connected: s.connected, tools: s.tools })) }));
 
 app.get("/voice", { websocket: true }, (socket, req) => {
   // Reload the business config on each call so edits apply without a restart.
@@ -55,6 +70,7 @@ app.get("/voice", { websocket: true }, (socket, req) => {
     config,
     providers: initialProviders,
     logger: log,
+    tools: mcpHost ? new ToolGate(mcpHost) : undefined,
     transport: {
       sendJson: (msg) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(msg)),
       sendAudio: (chunk) => socket.readyState === socket.OPEN && socket.send(chunk, { binary: true }),
@@ -88,5 +104,6 @@ await app.listen({ host, port });
 console.log(
   `\n  Receptionist for ${initialConfig.business.name} is ready.\n` +
     `  Open http://${host === "0.0.0.0" ? "localhost" : host}:${port} and click "Start call".\n` +
-    `  Providers: ${initialProviders.stt.id}, ${initialProviders.llm.id}, ${initialProviders.tts.id}\n`,
+    `  Providers: ${initialProviders.stt.id}, ${initialProviders.llm.id}, ${initialProviders.tts.id}\n` +
+    `  Tools: ${mcpHost ? mcpHost.tools.map((t) => `${t.name} (${t.rule.policy})`).join(", ") || "none connected" : "none (no mcp.yaml)"}\n`,
 );

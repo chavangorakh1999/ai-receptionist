@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { buildVoiceSystemPrompt, LANGUAGE_NAMES, sttLanguage, type BusinessConfig } from "../config/business.js";
-import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream } from "../sdk/types.js";
+import type { ToolGate } from "../mcp/gate.js";
+import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream, ToolCall } from "../sdk/types.js";
 import { AsyncQueue, isAbortError, pcmDurationMs } from "./audio.js";
 import { CHECK_MARKER, EndCallFilter, MarkerFilter } from "./end-call.js";
 import { detectLanguage, localized, type Localized } from "./language.js";
@@ -26,6 +27,7 @@ export type ServerMessage =
   | { type: "clear"; turnId: number }
   | { type: "metrics"; metrics: TurnMetrics }
   | { type: "hangup"; reason: HangupReason }
+  | { type: "tool"; turnId: number; name: string; status: string }
   | { type: "error"; message: string };
 
 /** Messages the browser sends (JSON). Microphone audio is sent as binary frames. */
@@ -101,6 +103,8 @@ interface Turn {
   fillerTimer?: NodeJS.Timeout;
   usedFiller?: boolean;
   usedChecking?: boolean;
+  /** Tool calls and results from this turn are in the history. */
+  usedTools?: boolean;
   clearTimer?: NodeJS.Timeout;
 }
 
@@ -113,6 +117,8 @@ export interface VoiceSessionOptions {
   clearAckTimeoutMs?: number;
   /** Overrides voice.max_call_seconds (e.g. per plan in a hosted setup, or in tests). */
   maxCallMs?: number;
+  /** The business's MCP tools for this conversation, behind the policy engine. */
+  tools?: ToolGate;
 }
 
 export class VoiceSession {
@@ -122,6 +128,7 @@ export class VoiceSession {
   private readonly log: Logger;
   private readonly clearAckTimeoutMs: number;
   private readonly maxCallMs: number;
+  private readonly tools?: ToolGate;
   private readonly systemPrompt: string;
 
   private state: SessionState = "connecting";
@@ -159,7 +166,8 @@ export class VoiceSession {
     this.log = options.logger;
     this.clearAckTimeoutMs = options.clearAckTimeoutMs ?? 1500;
     this.maxCallMs = options.maxCallMs ?? this.config.voice.max_call_seconds * 1000;
-    this.systemPrompt = buildVoiceSystemPrompt(this.config);
+    this.tools = options.tools?.hasTools ? options.tools : undefined;
+    this.systemPrompt = buildVoiceSystemPrompt(this.config, new Date(), { hasTools: Boolean(this.tools) });
     this.callerLanguage = this.config.agent.languages[0] ?? "en";
   }
 
@@ -501,26 +509,93 @@ export class VoiceSession {
           return;
         }
         const languageName = LANGUAGE_NAMES[this.callerLanguage] ?? this.callerLanguage;
-        const messages: ChatMessage[] = [
-          { role: "system", content: this.systemPrompt },
-          ...this.history,
-          {
-            role: "system",
-            content: `Language note: the caller is speaking ${languageName}. Reply in natural spoken ${languageName}, reactions included.`,
-          },
-        ];
+        const languageNote: ChatMessage = {
+          role: "system",
+          content: `Language note: the caller is speaking ${languageName}. Reply in natural spoken ${languageName}, reactions included.`,
+        };
         const complete = this.config.voice.reply_mode === "complete";
-        for await (const raw of this.providers.llm.stream({ messages, signal, maxTokens: 300, temperature: 0.7 })) {
-          if (signal.aborted) return;
-          turn.marks.llmFirstToken ??= elapsed();
-          const delta = endCall.push(check.push(raw));
-          if (check.found) this.playChecking(turn);
-          turn.text += delta;
-          if (complete) continue; // speak only once the whole reply is ready
-          for (const c of chunker.push(delta)) {
-            turn.marks.firstChunk ??= elapsed();
-            queue.push(c);
+        const tools = this.tools;
+        const maxRounds = tools?.maxRounds ?? 0;
+        // Model → tools → model, until it answers in words (bounded by limits.max_rounds_per_turn).
+        for (let round = 0; ; round++) {
+          const messages: ChatMessage[] = [{ role: "system", content: this.systemPrompt }, ...this.history, languageNote];
+          const calls: ToolCall[] = [];
+          let roundText = "";
+          for await (const raw of this.providers.llm.stream({
+            messages,
+            signal,
+            maxTokens: 300,
+            temperature: 0.7,
+            tools: tools?.specs(),
+          })) {
+            if (signal.aborted) return;
+            turn.marks.llmFirstToken ??= elapsed();
+            if (typeof raw !== "string") {
+              calls.push(raw);
+              continue;
+            }
+            const delta = endCall.push(check.push(raw));
+            if (check.found) this.playChecking(turn);
+            roundText += delta;
+            turn.text += delta;
+            if (complete) continue; // speak only once the whole reply is ready
+            for (const c of chunker.push(delta)) {
+              turn.marks.firstChunk ??= elapsed();
+              queue.push(c);
+            }
           }
+          if (!calls.length || !tools) break;
+
+          const ctx = {
+            turnId: turn.id,
+            callerText: input.userText ?? "",
+            language: this.callerLanguage,
+            defaultLanguage: this.config.agent.languages[0] ?? "en",
+          };
+          const overLimit = round >= maxRounds;
+          if (!overLimit && calls.some((c) => tools.willRun(c, ctx))) this.playChecking(turn);
+          // Run calls one at a time (a booking after a lookup must see its result) and never abandon a
+          // started call: an interrupted turn still records what a tool did.
+          const results: ChatMessage[] = [];
+          let confirmText: string | undefined;
+          for (const call of calls) {
+            const outcome = overLimit
+              ? {
+                  status: "refused" as const,
+                  tool: call.name,
+                  content: JSON.stringify({ tool: call.name, status: "refused", reason: "too_many_steps" }),
+                }
+              : await tools.handle(call, ctx);
+            this.log.info({ turnId: turn.id, tool: call.name, status: outcome.status }, "tool call");
+            this.transport.sendJson({ type: "tool", turnId: turn.id, name: call.name, status: outcome.status });
+            results.push({
+              role: "tool",
+              toolCallId: call.id,
+              name: call.name,
+              content: outcome.content,
+              isError: outcome.status !== "ok" && outcome.status !== "needs_confirmation",
+            });
+            if (outcome.status === "needs_confirmation" && !confirmText) confirmText = (outcome as { confirmText?: string }).confirmText;
+          }
+          this.history.push({ role: "assistant", content: roundText.trim(), toolCalls: calls }, ...results);
+          turn.usedTools = true;
+          if (complete) turn.text = ""; // words written before a tool call aren't spoken; the tool's answer is
+          if (signal.aborted) return;
+
+          if (confirmText) {
+            // The server, not the model, words the read-back, so the caller confirms exactly what will run.
+            turn.text = confirmText;
+            if (!complete) for (const c of [...chunker.push(`${confirmText} `), ...chunker.flush()]) queue.push(c);
+            break;
+          }
+          if (overLimit) {
+            turn.text = this.line(this.config.voice.error_reply);
+            if (!complete) for (const c of [...chunker.push(`${turn.text} `), ...chunker.flush()]) queue.push(c);
+            break;
+          }
+        }
+        if (complete && turn.usedTools && !turn.text.trim() && !endCall.found) {
+          turn.text = this.line(this.config.voice.error_reply); // tools ran but the model said nothing
         }
         const rest = endCall.push(check.flush()) + endCall.flush();
         if (check.found) this.playChecking(turn);
@@ -666,7 +741,7 @@ export class VoiceSession {
     if (this.playingTurn === target) this.playingTurn = undefined;
     this.clientPlaying = false;
 
-    if (!answerText(target.segments)) {
+    if (!answerText(target.segments) && !target.usedTools) {
       // At most a "hmm…" or "let me check" was played: stop it; the caller's words carry over.
       if (target.sentAudioMs > 0) this.transport.sendJson({ type: "clear", turnId: target.id });
       // The caller heard nothing of this turn. Withdraw the user message it answered so it

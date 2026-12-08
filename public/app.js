@@ -161,6 +161,11 @@ class Call {
           }[msg.reason] ?? "The receptionist ended the call.",
         );
         break;
+      case "tool": {
+        const labels = { ok: "done", needs_confirmation: "asking to confirm", refused: "not allowed", error: "failed", unknown: "result unknown" };
+        addLine("system tool", `Tool: ${msg.name} (${labels[msg.status] ?? msg.status})`);
+        break;
+      }
       case "error":
         addLine("error", msg.message);
         break;
