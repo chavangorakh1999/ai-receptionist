@@ -101,7 +101,7 @@ class Call {
         break;
       case "state":
         setState(msg.state);
-        if (msg.state === "thinking") showThinking(this.callerLanguage);
+        if (msg.state === "thinking") showThinking();
         else if (msg.state !== "speaking") hideThinking(); // keep the dots through a "hmm…"
         break;
       case "user_interim":
@@ -111,7 +111,6 @@ class Call {
       case "user_final":
         this.userTurnEndedAt = performance.now();
         this.pendingTurn = msg.turnId;
-        this.callerLanguage = msg.language;
         if (this.interimBubble) this.interimBubble.remove();
         this.interimBubble = null;
         addLine("user", msg.text);
@@ -237,40 +236,22 @@ class Call {
 
 // ------------------------------------------------------------------ thinking indicator
 
-const THINKING_WORDS = {
-  en: ["Thinking", "Analysing", "Checking the details", "Working it out"],
-  hi: ["सोच रही हूँ", "देख रही हूँ", "जानकारी चेक कर रही हूँ"],
-};
 let thinking = null;
 
-/** An agent bubble with bouncing dots and a changing "thinking…" word, shown until the reply arrives. */
-function showThinking(language) {
+/** An agent bubble with bouncing dots, shown until the reply arrives. No words: the agent doesn't announce that it's thinking. */
+function showThinking() {
   if (thinking) return;
-  const words = THINKING_WORDS[language] ?? THINKING_WORDS.en;
   const el = addLine("agent thinking", "");
-  const label = document.createElement("span");
-  label.className = "thinking-label";
   const dots = document.createElement("span");
   dots.className = "dots";
-  dots.setAttribute("aria-hidden", "true");
   dots.append(...[0, 1, 2].map(() => document.createElement("i")));
-  el.append(label, dots);
-  el.setAttribute("aria-live", "polite");
-  let i = 0;
-  label.textContent = words[0];
-  const timer = setInterval(() => {
-    i = (i + 1) % words.length;
-    label.classList.remove("swap");
-    void label.offsetWidth; // restart the fade
-    label.classList.add("swap");
-    label.textContent = words[i];
-  }, 1400);
-  thinking = { el, timer };
+  el.append(dots);
+  el.setAttribute("aria-label", "Agent is replying");
+  thinking = { el };
 }
 
 function hideThinking() {
   if (!thinking) return;
-  clearInterval(thinking.timer);
   thinking.el.remove();
   thinking = null;
 }

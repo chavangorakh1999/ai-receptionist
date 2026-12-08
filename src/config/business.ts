@@ -49,7 +49,7 @@ const BusinessSchema = z.object({
        */
       thinking_fillers: z
         .union([z.array(z.string().min(1)), z.record(z.string(), z.array(z.string().min(1)))])
-        .default({ en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "एक सेकंड…"] }),
+        .default({ en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "उम्म…"] }),
       /** Wait this long (ms) for the reply before playing a thinking sound. 0 turns them off. */
       thinking_filler_ms: z.number().int().min(0).default(700),
       /**
@@ -68,7 +68,7 @@ const BusinessSchema = z.object({
       reprompt: "Are you still there?",
       goodbye: "I'll hang up now. Please call again any time. Goodbye!",
       error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?",
-      thinking_fillers: { en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "एक सेकंड…"] },
+      thinking_fillers: { en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "उम्म…"] },
       thinking_filler_ms: 700,
       reply_mode: "complete",
       max_call_seconds: 300,
@@ -145,6 +145,7 @@ export function buildVoiceSystemPrompt(config: BusinessConfig, now: Date = new D
     "- Keep it short: usually one sentence, two at most. Callers can always ask for more.",
     "- Talk casually: use contractions (I'm, you'll, that's), simple everyday words and short phrases.",
     "- Start most replies with a small natural reaction in the caller's language that fits the moment. Vary it; don't use the same one twice in a row.",
+    "- Never announce that you are thinking, checking or looking something up (no \"let me think\", \"let me check\", \"one moment\", \"एक सेकंड\", \"मैं देखती हूँ\"). Just answer; a short thinking sound is already played for you when needed.",
     "- Now and then, not every turn, you may use a light filler like \"um\" or \"so\" where a person would pause to think. Never more than one per reply.",
     "- Don't repeat the caller's question back, don't over-thank, and never say things like \"How may I assist you today\", \"I understand your concern\" or \"Is there anything else I can help you with?\" after every answer.",
     "- If you know the caller's name, use it once in a while, not every time.",

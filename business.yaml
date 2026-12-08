@@ -61,7 +61,7 @@ voice:
   # Played when a reply takes longer than thinking_filler_ms, like a person's "hmm" (0 turns it off).
   thinking_fillers:
     en: ["Hmm…", "Umm…", "Mm…"]
-    hi: ["हम्म…", "अं…", "एक सेकंड…"]
+    hi: ["हम्म…", "अं…", "उम्म…"]
   thinking_filler_ms: 700
   # Longest a call may last. At the limit Priya finishes her sentence, says this and hangs up.
   max_call_seconds: 300
