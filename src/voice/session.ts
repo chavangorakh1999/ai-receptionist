@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { buildVoiceSystemPrompt, LANGUAGE_NAMES, sttLanguage, type BusinessConfig } from "../config/business.js";
 import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream } from "../sdk/types.js";
 import { AsyncQueue, isAbortError, pcmDurationMs } from "./audio.js";
-import { EndCallFilter } from "./end-call.js";
+import { CHECK_MARKER, EndCallFilter, MarkerFilter } from "./end-call.js";
 import { detectLanguage, localized, type Localized } from "./language.js";
 import { SentenceChunker } from "./sentence-chunker.js";
 
@@ -57,10 +57,17 @@ export interface TurnMetrics {
   firstAudioMs?: number;
   /** When a thinking sound ("hmm…") started playing, if one was used. */
   fillerMs?: number;
+  /** When a "let me check" line started playing, if the reply needed live information. */
+  checkingMs?: number;
   totalMs: number;
   audioMs: number;
   chars: number;
   interrupted: boolean;
+}
+
+interface Clip {
+  text: string;
+  audio: PcmChunk[];
 }
 
 interface Segment {
@@ -69,6 +76,8 @@ interface Segment {
   audioMs: number;
   /** False while the segment's audio is still arriving from the TTS. */
   done?: boolean;
+  /** A pre-rendered "hmm…" or "let me check" line, not part of the model's answer. */
+  clip?: boolean;
 }
 
 interface Turn {
@@ -88,9 +97,10 @@ interface Turn {
   interrupted: boolean;
   serverDone: boolean;
   historyIndex?: number;
-  marks: { llmFirstToken?: number; firstChunk?: number; ttsFirstAudio?: number; firstAudio?: number; filler?: number };
+  marks: { llmFirstToken?: number; firstChunk?: number; ttsFirstAudio?: number; firstAudio?: number; filler?: number; checking?: number };
   fillerTimer?: NodeJS.Timeout;
   usedFiller?: boolean;
+  usedChecking?: boolean;
   clearTimer?: NodeJS.Timeout;
 }
 
@@ -131,11 +141,12 @@ export class VoiceSession {
   private consecutiveFailures = 0;
   private closed = false;
   /** Pre-rendered thinking sounds, so they can play instantly. */
-  private fillers = new Map<string, { text: string; audio: PcmChunk[] }[]>();
+  /** Pre-rendered thinking sounds and "let me check" lines, per language ("*" = any), so they play instantly. */
+  private clips: Record<"filler" | "checking", Map<string, Clip[]>> = { filler: new Map(), checking: new Map() };
+  private lastClip: Record<"filler" | "checking", string | undefined> = { filler: undefined, checking: undefined };
   /** The language the caller is speaking (base code, e.g. "hi"); starts as the business's first language. */
   private callerLanguage: string;
   private pendingSttLanguages: string[] = [];
-  private lastFiller?: string;
   private lastTurnUsedFiller = false;
   private callTimer?: NodeJS.Timeout;
   private hardStopTimer?: NodeJS.Timeout;
@@ -190,7 +201,7 @@ export class VoiceSession {
     });
     this.log.info({ providers: [this.providers.stt.id, this.providers.llm.id, this.providers.tts.id] }, "call started");
     void this.runTurn({ kind: "greeting", fixedText: this.line(this.config.agent.greeting, this.config.agent.languages[0]) });
-    void this.prepareFillers();
+    void this.prepareClips();
     this.callTimer = setTimeout(() => this.onTimeLimit(), this.maxCallMs);
   }
 
@@ -221,45 +232,72 @@ export class VoiceSession {
     this.transport.close();
   }
 
-  /** Render the thinking sounds once per call in the background; a failure just means no fillers. */
-  private async prepareFillers(): Promise<void> {
-    if (this.config.voice.thinking_filler_ms <= 0) return;
-    const signal = AbortSignal.timeout(15000);
-    const configured = this.config.voice.thinking_fillers;
-    const byLanguage: [string, string[]][] = Array.isArray(configured)
-      ? [["*", configured]]
-      : Object.entries(configured).filter(([lang]) => this.config.agent.languages.includes(lang));
-    for (const [lang, texts] of byLanguage) {
-      for (const text of texts) {
-        if (this.closed) return;
-        try {
-          const audio: PcmChunk[] = [];
-          for await (const chunk of this.providers.tts.synthesize(text, { signal, language: lang === "*" ? undefined : lang })) {
-            audio.push(chunk);
+  /** Render the thinking sounds and "let me check" lines once per call; a failure just means none play. */
+  private async prepareClips(): Promise<void> {
+    const signal = AbortSignal.timeout(20000);
+    const sources: ["filler" | "checking", string[] | Record<string, string[]>][] = [
+      ["checking", this.config.voice.checking_phrases],
+    ];
+    if (this.config.voice.thinking_filler_ms > 0) sources.unshift(["filler", this.config.voice.thinking_fillers]);
+    for (const [kind, configured] of sources) {
+      const byLanguage: [string, string[]][] = Array.isArray(configured)
+        ? [["*", configured]]
+        : Object.entries(configured).filter(([lang]) => this.config.agent.languages.includes(lang));
+      for (const [lang, texts] of byLanguage) {
+        for (const text of texts) {
+          if (this.closed) return;
+          try {
+            const audio: PcmChunk[] = [];
+            const language = lang === "*" ? undefined : lang;
+            for await (const chunk of this.providers.tts.synthesize(text, { signal, language })) audio.push(chunk);
+            const map = this.clips[kind];
+            if (audio.length) map.set(lang, [...(map.get(lang) ?? []), { text, audio }]);
+          } catch (err) {
+            this.log.warn({ err, text }, `could not prepare ${kind} clip`);
           }
-          if (audio.length) this.fillers.set(lang, [...(this.fillers.get(lang) ?? []), { text, audio }]);
-        } catch (err) {
-          this.log.warn({ err, text }, "could not prepare thinking sound");
         }
       }
     }
   }
 
+  private pickClip(kind: "filler" | "checking"): Clip | undefined {
+    const map = this.clips[kind];
+    const available = map.get(this.callerLanguage) ?? map.get("*") ?? [];
+    const fresh = available.filter((c) => c.text !== this.lastClip[kind]);
+    const choices = fresh.length ? fresh : available;
+    const clip = choices[Math.floor(Math.random() * choices.length)];
+    if (clip) this.lastClip[kind] = clip.text;
+    return clip;
+  }
+
   /** Play a thinking sound while the reply is still being prepared (a person's "hmm…"). */
   private playFiller(turn: Turn): void {
     if (turn.abort.signal.aborted || turn.sentAudioMs > 0 || this.lastTurnUsedFiller) return;
-    const available = this.fillers.get(this.callerLanguage) ?? this.fillers.get("*") ?? [];
-    const fresh = available.filter((f) => f.text !== this.lastFiller);
-    const choices = fresh.length ? fresh : available;
-    const filler = choices[Math.floor(Math.random() * choices.length)];
-    if (!filler) return;
-    this.lastFiller = filler.text;
+    const clip = this.pickClip("filler");
+    if (!clip) return;
     turn.usedFiller = true;
     turn.marks.filler = performance.now() - turn.startedAt;
-    const segment: Segment = { text: "", audioMs: 0 };
+    this.sendClip(turn, clip, "");
+  }
+
+  /** The reply needs live information: say "let me check" straight away, like a person reaching for the schedule. */
+  private playChecking(turn: Turn): void {
+    if (turn.abort.signal.aborted || turn.usedChecking || answerText(turn.segments)) return;
+    clearTimeout(turn.fillerTimer);
+    const clip = this.pickClip("checking");
+    if (!clip) return;
+    turn.usedChecking = true;
+    turn.marks.checking = performance.now() - turn.startedAt;
+    this.transport.sendJson({ type: "assistant_sentence", turnId: turn.id, text: clip.text });
+    this.sendClip(turn, clip, clip.text);
+  }
+
+  /** `text` is what goes into the transcript: empty for sounds that aren't words of the reply. */
+  private sendClip(turn: Turn, clip: Clip, text: string): void {
+    const segment: Segment = { text, audioMs: 0, clip: true };
     turn.segments.push(segment);
     this.startAudio(turn);
-    for (const chunk of filler.audio) {
+    for (const chunk of clip.audio) {
       const ms = pcmDurationMs(chunk, this.providers.tts.sampleRate);
       segment.audioMs += ms;
       turn.sentAudioMs += ms;
@@ -390,7 +428,9 @@ export class VoiceSession {
   private looksLikeEcho(words: string[]): boolean {
     const turn = this.turn ?? this.playingTurn;
     if (!turn) return false;
-    const agentWords = new Set(normalizeWords(turn.text || turn.fixedText || ""));
+    const agentWords = new Set(
+      normalizeWords(`${turn.text} ${turn.fixedText ?? ""} ${turn.segments.map((s) => s.text).join(" ")}`),
+    );
     if (agentWords.size === 0) return false;
     const heard = normalizeWords(words.join(" "));
     if (heard.length === 0) return false;
@@ -450,6 +490,7 @@ export class VoiceSession {
     const queue = new AsyncQueue<string>();
     const chunker = new SentenceChunker();
     const endCall = new EndCallFilter();
+    const check = new MarkerFilter(CHECK_MARKER);
     const elapsed = () => performance.now() - turn.startedAt;
 
     const producer = (async () => {
@@ -472,7 +513,8 @@ export class VoiceSession {
         for await (const raw of this.providers.llm.stream({ messages, signal, maxTokens: 300, temperature: 0.7 })) {
           if (signal.aborted) return;
           turn.marks.llmFirstToken ??= elapsed();
-          const delta = endCall.push(raw);
+          const delta = endCall.push(check.push(raw));
+          if (check.found) this.playChecking(turn);
           turn.text += delta;
           if (complete) continue; // speak only once the whole reply is ready
           for (const c of chunker.push(delta)) {
@@ -480,7 +522,8 @@ export class VoiceSession {
             queue.push(c);
           }
         }
-        const rest = endCall.flush();
+        const rest = endCall.push(check.flush()) + endCall.flush();
+        if (check.found) this.playChecking(turn);
         turn.text += rest;
         if (endCall.found) {
           // The model decided the conversation is over: hang up after its goodbye has played.
@@ -562,7 +605,7 @@ export class VoiceSession {
     this.transport.sendJson({ type: "agent_done", turnId: turn.id });
     this.emitMetrics(turn);
 
-    if (failed && !replyText(turn.segments) && input.fixedText === undefined) {
+    if (failed && !answerText(turn.segments) && input.fixedText === undefined) {
       // A caller on the phone never sees an error message: say something instead of going silent.
       this.consecutiveFailures++;
       this.clientPlaying = false;
@@ -623,8 +666,8 @@ export class VoiceSession {
     if (this.playingTurn === target) this.playingTurn = undefined;
     this.clientPlaying = false;
 
-    if (!replyText(target.segments)) {
-      // At most a thinking sound was played: stop it, nothing to record.
+    if (!answerText(target.segments)) {
+      // At most a "hmm…" or "let me check" was played: stop it; the caller's words carry over.
       if (target.sentAudioMs > 0) this.transport.sendJson({ type: "clear", turnId: target.id });
       // The caller heard nothing of this turn. Withdraw the user message it answered so it
       // merges with what the caller is saying now, instead of leaving an unanswered turn.
@@ -701,6 +744,7 @@ export class VoiceSession {
       ttsFirstAudioMs: r(turn.marks.ttsFirstAudio),
       firstAudioMs: r(turn.marks.firstAudio),
       fillerMs: r(turn.marks.filler),
+      checkingMs: r(turn.marks.checking),
       totalMs: Math.round(performance.now() - turn.startedAt),
       audioMs: Math.round(turn.sentAudioMs),
       chars: turn.text.length,
@@ -709,6 +753,11 @@ export class VoiceSession {
     this.transport.sendJson({ type: "metrics", metrics });
     this.log.info({ metrics }, "turn metrics");
   }
+}
+
+/** The model's answer in a turn, without "hmm…" or "let me check" clips. */
+function answerText(segments: readonly Segment[]): string {
+  return replyText(segments.filter((s) => !s.clip));
 }
 
 /** What the agent said in a turn, without thinking sounds. */

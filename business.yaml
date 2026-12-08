@@ -63,6 +63,11 @@ voice:
     en: ["Hmm…", "Umm…", "Mm…"]
     hi: ["हम्म…", "अं…", "उम्म…"]
   thinking_filler_ms: 700
+  # Said straight away when the caller asks something that needs live information
+  # (open right now, today's slots, is the doctor in). Ordinary questions get no "let me check".
+  checking_phrases:
+    en: ["Let me just check that for you.", "One sec, let me check."]
+    hi: ["एक मिनट, मैं चेक करती हूँ।", "रुकिए, अभी देख के बताती हूँ।"]
   # Longest a call may last. At the limit Priya finishes her sentence, says this and hangs up.
   max_call_seconds: 300
   time_limit_message:

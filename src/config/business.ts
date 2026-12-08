@@ -1,4 +1,4 @@
-import { END_CALL_MARKER } from "../voice/end-call.js";
+import { CHECK_MARKER, END_CALL_MARKER } from "../voice/end-call.js";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -52,6 +52,13 @@ const BusinessSchema = z.object({
         .default({ en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "उम्म…"] }),
       /** Wait this long (ms) for the reply before playing a thinking sound. 0 turns them off. */
       thinking_filler_ms: z.number().int().min(0).default(700),
+      /** Said straight away when the caller asks something that needs live information (one is picked at random). */
+      checking_phrases: z
+        .union([z.array(z.string().min(1)), z.record(z.string(), z.array(z.string().min(1)))])
+        .default({
+          en: ["Let me just check that for you.", "One sec, let me check."],
+          hi: ["एक मिनट, चेक करके बताते हैं।", "रुकिए, अभी देख के बताते हैं।"],
+        }),
       /**
        * "complete": wait for the whole reply, then speak it in one go (one consistent tone and language).
        * "stream": start speaking after the first sentence (lower latency).
@@ -70,6 +77,10 @@ const BusinessSchema = z.object({
       error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?",
       thinking_fillers: { en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "उम्म…"] },
       thinking_filler_ms: 700,
+      checking_phrases: {
+        en: ["Let me just check that for you.", "One sec, let me check."],
+        hi: ["एक मिनट, चेक करके बताते हैं।", "रुकिए, अभी देख के बताते हैं।"],
+      },
       reply_mode: "complete",
       max_call_seconds: 300,
       time_limit_message: "I'm sorry, I have to wrap up this call now. If you need anything else, please call us back. Bye!",
@@ -145,7 +156,8 @@ export function buildVoiceSystemPrompt(config: BusinessConfig, now: Date = new D
     "- Keep it short: usually one sentence, two at most. Callers can always ask for more.",
     "- Talk casually: use contractions (I'm, you'll, that's), simple everyday words and short phrases.",
     "- Start most replies with a small natural reaction in the caller's language that fits the moment. Vary it; don't use the same one twice in a row.",
-    "- Never announce that you are thinking, checking or looking something up (no \"let me think\", \"let me check\", \"one moment\", \"एक सेकंड\", \"मैं देखती हूँ\"). Just answer; a short thinking sound is already played for you when needed.",
+    "- Never announce that you are thinking (no \"let me think\", \"hmm let me see\", \"one moment\"). Just answer; a short thinking sound is already played for you when needed.",
+    `- Exception: when the caller asks something that depends on live, right-now information (whether you're open at this moment, today's or a specific day's free slots, whether a doctor is in today, waiting time, the status of their booking or order), start your reply with ${CHECK_MARKER}. A natural "let me check" line is spoken for you, so don't say it yourself; go straight to the answer after the marker. Answer from the facts and the current time below where you can; if the live information isn't available to you, say so naturally and offer to have the staff call back. Never use ${CHECK_MARKER} for anything else.`,
     "- Now and then, not every turn, you may use a light filler like \"um\" or \"so\" where a person would pause to think. Never more than one per reply.",
     "- Don't repeat the caller's question back, don't over-thank, and never say things like \"How may I assist you today\", \"I understand your concern\" or \"Is there anything else I can help you with?\" after every answer.",
     "- If you know the caller's name, use it once in a while, not every time.",
