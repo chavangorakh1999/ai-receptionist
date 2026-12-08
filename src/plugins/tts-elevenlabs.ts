@@ -6,6 +6,14 @@ export interface ElevenLabsOptions {
   voiceId: string;
   /** A low-latency multilingual model. Verify current model IDs in the ElevenLabs docs. */
   modelId?: string;
+  /** 0..1. Lower sounds more expressive and varied; higher sounds steadier and flatter. */
+  stability?: number;
+  /** 0..1. How closely to stick to the original voice. */
+  similarityBoost?: number;
+  /** 0..1. Exaggerates the voice's style; adds latency above 0. */
+  style?: number;
+  /** 0.7..1.2. Speaking speed. */
+  speed?: number;
 }
 
 /**
@@ -27,6 +35,13 @@ export class ElevenLabsTTS implements TTSProvider {
         text,
         model_id: this.options.modelId ?? "eleven_flash_v2_5",
         previous_text: previousText || undefined,
+        voice_settings: {
+          stability: this.options.stability ?? 0.4,
+          similarity_boost: this.options.similarityBoost ?? 0.75,
+          style: this.options.style ?? 0,
+          use_speaker_boost: true,
+          speed: this.options.speed ?? 1,
+        },
       }),
     });
     if (!res.ok || !res.body) {

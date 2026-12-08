@@ -91,6 +91,10 @@ function createTTS(kind: string, env: Env): TTSProvider {
         apiKey: required(env, "ELEVENLABS_API_KEY", "text-to-speech"),
         voiceId: required(env, "ELEVENLABS_VOICE_ID", "run `npm run voices` to list your voices"),
         modelId: env.ELEVENLABS_MODEL_ID || undefined,
+        stability: num(env.ELEVENLABS_STABILITY),
+        similarityBoost: num(env.ELEVENLABS_SIMILARITY),
+        style: num(env.ELEVENLABS_STYLE),
+        speed: num(env.ELEVENLABS_SPEED),
       });
     case "openai":
       return new OpenAITTS({

@@ -326,7 +326,7 @@ export class VoiceSession {
           return;
         }
         const messages: ChatMessage[] = [{ role: "system", content: this.systemPrompt }, ...this.history];
-        for await (const delta of this.providers.llm.stream({ messages, signal, maxTokens: 300, temperature: 0.5 })) {
+        for await (const delta of this.providers.llm.stream({ messages, signal, maxTokens: 300, temperature: 0.7 })) {
           if (signal.aborted) return;
           turn.marks.llmFirstToken ??= elapsed();
           turn.text += delta;

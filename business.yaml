@@ -14,8 +14,8 @@ business:
 agent:
   name: Priya
   languages: [en, hi]          # first is the default; more than one enables auto-detection
-  tone: warm, concise, professional
-  greeting: "Hello, Sharma Dental Clinic, this is Priya, the clinic's AI assistant. How can I help you today?"
+  tone: warm, friendly and relaxed, like a helpful person at the front desk
+  greeting: "Hi, Sharma Dental Clinic, this is Priya, the clinic's AI assistant. What can I do for you?"
   disclose_ai: true
   goals:
     - Answer questions about services, prices, timings and location
@@ -41,6 +41,6 @@ voice:
   stt_language: auto
   barge_in_min_words: 2
   silence_reprompt_ms: 9000
-  reprompt: "Are you still there?"
-  goodbye: "I'll hang up now. Please call again any time. Goodbye!"
-  error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?"
+  reprompt: "Hello? Are you still there?"
+  goodbye: "Okay, I'll let you go. Call us back any time. Bye!"
+  error_reply: "Sorry, I didn't quite catch that. Could you say it again?"
