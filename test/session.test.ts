@@ -140,7 +140,28 @@ describe("VoiceSession", () => {
     ctx.session.handleMessage({ type: "text", text: "Hello?" });
     await waitFor(() => ctx.transport.of("error").length === 1);
     expect(ctx.transport.of("error")[0]?.message).toContain("401");
+
+    // The caller hears an apology instead of silence.
+    await waitFor(() => ctx.transport.of("agent_done").length === 3);
+    expect(ctx.transport.of("assistant_sentence").map((m) => m.text).join(" ")).toContain("having a little trouble");
+    expect(ctx.session.transcript.at(-1)?.content).toContain("having a little trouble");
+    ctx.session.handleMessage({ type: "playback_idle" });
     await waitFor(() => ctx.session.currentState === "listening");
+  });
+
+  it("hangs up politely after three failed replies in a row", async () => {
+    const ctx = setup();
+    ctx.llm.stream = async function* () {
+      throw new Error("LLM down");
+    };
+    await startAndFinishGreeting(ctx);
+    for (let i = 1; i <= 3; i++) {
+      ctx.session.handleMessage({ type: "text", text: `Attempt ${i}` });
+      await waitFor(() => ctx.transport.of("agent_done").length === 1 + i * 2);
+      ctx.session.handleMessage({ type: "playback_idle" });
+    }
+    await waitFor(() => ctx.transport.of("hangup").length === 1);
+    expect(ctx.transport.closed).toBe(true);
   });
 });
 

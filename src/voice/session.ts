@@ -44,7 +44,7 @@ export interface Logger {
 
 export interface TurnMetrics {
   turnId: number;
-  kind: "greeting" | "reply" | "reprompt" | "goodbye";
+  kind: "greeting" | "reply" | "reprompt" | "goodbye" | "error";
   /** All values are ms after the end of the caller's turn was detected (or the turn began). */
   llmFirstTokenMs?: number;
   firstChunkMs?: number;
@@ -112,6 +112,7 @@ export class VoiceSession {
   private awaitingClear = new Map<number, Turn>();
   private silenceTimer?: NodeJS.Timeout;
   private silencePrompts = 0;
+  private consecutiveFailures = 0;
   private closed = false;
 
   constructor(options: VoiceSessionOptions) {
@@ -377,8 +378,10 @@ export class VoiceSession {
     })();
 
     const [produced, consumed] = await Promise.allSettled([producer, consumer]);
+    let failed = false;
     for (const result of [produced, consumed]) {
       if (result.status === "rejected" && !isAbortError(result.reason) && !signal.aborted) {
+        failed = true;
         const err = result.reason as Error;
         this.log.error({ err, turnId: turn.id }, "turn failed");
         this.transport.sendJson({ type: "error", message: err.message });
@@ -399,8 +402,21 @@ export class VoiceSession {
     this.transport.sendJson({ type: "agent_done", turnId: turn.id });
     this.emitMetrics(turn);
 
+    if (failed && turn.sentAudioMs === 0 && input.fixedText === undefined) {
+      // A caller on the phone never sees an error message: say something instead of going silent.
+      this.consecutiveFailures++;
+      this.clientPlaying = false;
+      if (this.consecutiveFailures >= 3) {
+        void this.runTurn({ kind: "goodbye", fixedText: this.config.voice.goodbye, after: "hangup" });
+      } else {
+        void this.runTurn({ kind: "error", fixedText: this.config.voice.error_reply });
+      }
+      return;
+    }
+    if (!failed && input.fixedText === undefined) this.consecutiveFailures = 0;
+
     if (turn.sentAudioMs === 0) {
-      // Nothing to play (error or empty reply): go straight back to listening.
+      // Nothing to play (empty reply): go straight back to listening.
       this.clientPlaying = false;
       this.afterPlayback(turn);
     }
