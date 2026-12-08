@@ -1,0 +1,36 @@
+{
+  "name": "receptionist",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Open-source AI receptionist: phase 1 voice spike",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "mock": "MOCK_PROVIDERS=1 tsx src/server.ts",
+    "doctor": "tsx src/doctor.ts",
+    "voices": "tsx src/tools/list-voices.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
+    "dotenv": "^18.0.10",
+    "fastify": "^5.12.8",
+    "pino-pretty": "^13.2.0",
+    "ws": "^8.23.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

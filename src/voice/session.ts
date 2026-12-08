@@ -1,0 +1,557 @@
+import { performance } from "node:perf_hooks";
+import { buildVoiceSystemPrompt, sttLanguage, type BusinessConfig } from "../config/business.js";
+import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream } from "../sdk/types.js";
+import { AsyncQueue, isAbortError, pcmDurationMs } from "./audio.js";
+import { SentenceChunker } from "./sentence-chunker.js";
+
+export const INPUT_SAMPLE_RATE = 16000;
+
+export type SessionState = "connecting" | "listening" | "thinking" | "speaking" | "ended";
+
+/** Messages the server sends to the browser (JSON). Audio is sent as binary frames. */
+export type ServerMessage =
+  | { type: "ready"; inputSampleRate: number; outputSampleRate: number; business: string; providers: Record<string, string> }
+  | { type: "state"; state: SessionState }
+  | { type: "user_interim"; text: string }
+  | { type: "user_final"; turnId: number; text: string }
+  | { type: "assistant_sentence"; turnId: number; text: string }
+  | { type: "assistant_interrupted"; turnId: number; spokenText: string }
+  | { type: "audio_start"; turnId: number }
+  | { type: "agent_done"; turnId: number }
+  | { type: "clear"; turnId: number }
+  | { type: "metrics"; metrics: TurnMetrics }
+  | { type: "hangup"; reason: string }
+  | { type: "error"; message: string };
+
+/** Messages the browser sends (JSON). Microphone audio is sent as binary frames. */
+export type ClientMessage =
+  | { type: "cleared"; turnId: number; playedMs: number }
+  | { type: "playback_idle" }
+  | { type: "text"; text: string }
+  | { type: "hangup" };
+
+export interface Transport {
+  sendJson(message: ServerMessage): void;
+  sendAudio(chunk: PcmChunk): void;
+  close(): void;
+}
+
+export interface Logger {
+  info(obj: object, msg?: string): void;
+  warn(obj: object, msg?: string): void;
+  error(obj: object, msg?: string): void;
+}
+
+export interface TurnMetrics {
+  turnId: number;
+  kind: "greeting" | "reply" | "reprompt" | "goodbye";
+  /** All values are ms after the end of the caller's turn was detected (or the turn began). */
+  llmFirstTokenMs?: number;
+  firstChunkMs?: number;
+  ttsFirstAudioMs?: number;
+  firstAudioMs?: number;
+  totalMs: number;
+  audioMs: number;
+  chars: number;
+  interrupted: boolean;
+}
+
+interface Segment {
+  text: string;
+  audioMs: number;
+}
+
+interface Turn {
+  id: number;
+  kind: TurnMetrics["kind"];
+  abort: AbortController;
+  startedAt: number;
+  userText?: string;
+  fixedText?: string;
+  after?: "hangup";
+  text: string;
+  segments: Segment[];
+  sentAudioMs: number;
+  firstAudioSentAt?: number;
+  finished: boolean;
+  interrupted: boolean;
+  serverDone: boolean;
+  historyIndex?: number;
+  marks: { llmFirstToken?: number; firstChunk?: number; ttsFirstAudio?: number; firstAudio?: number };
+  clearTimer?: NodeJS.Timeout;
+}
+
+export interface VoiceSessionOptions {
+  config: BusinessConfig;
+  providers: Providers;
+  transport: Transport;
+  logger: Logger;
+  /** How long to wait for the browser to report how much audio it played after a barge-in. */
+  clearAckTimeoutMs?: number;
+}
+
+export class VoiceSession {
+  private readonly config: BusinessConfig;
+  private readonly providers: Providers;
+  private readonly transport: Transport;
+  private readonly log: Logger;
+  private readonly clearAckTimeoutMs: number;
+  private readonly systemPrompt: string;
+
+  private state: SessionState = "connecting";
+  private stt?: STTStream;
+  private history: ChatMessage[] = [];
+  private pendingUser = "";
+  private interim = "";
+  private turnCounter = 0;
+  /** The agent turn currently being generated or streamed. */
+  private turn?: Turn;
+  /** The last turn whose audio may still be playing in the browser. */
+  private playingTurn?: Turn;
+  private clientPlaying = false;
+  private awaitingClear = new Map<number, Turn>();
+  private silenceTimer?: NodeJS.Timeout;
+  private silencePrompts = 0;
+  private closed = false;
+
+  constructor(options: VoiceSessionOptions) {
+    this.config = options.config;
+    this.providers = options.providers;
+    this.transport = options.transport;
+    this.log = options.logger;
+    this.clearAckTimeoutMs = options.clearAckTimeoutMs ?? 1500;
+    this.systemPrompt = buildVoiceSystemPrompt(this.config);
+  }
+
+  /** Read-only view of the conversation, for tests and debugging. */
+  get transcript(): readonly ChatMessage[] {
+    return this.history;
+  }
+
+  get currentState(): SessionState {
+    return this.state;
+  }
+
+  async start(): Promise<void> {
+    this.stt = await this.providers.stt.open({
+      language: sttLanguage(this.config),
+      sampleRate: INPUT_SAMPLE_RATE,
+      onEvent: (event) => this.onSttEvent(event),
+    });
+    if (this.closed) {
+      await this.stt.close();
+      return;
+    }
+    this.transport.sendJson({
+      type: "ready",
+      inputSampleRate: INPUT_SAMPLE_RATE,
+      outputSampleRate: this.providers.tts.sampleRate,
+      business: this.config.business.name,
+      providers: { stt: this.providers.stt.id, llm: this.providers.llm.id, tts: this.providers.tts.id },
+    });
+    this.log.info({ providers: [this.providers.stt.id, this.providers.llm.id, this.providers.tts.id] }, "call started");
+    void this.runTurn({ kind: "greeting", fixedText: this.config.agent.greeting });
+  }
+
+  /** Microphone audio from the browser: PCM16 mono at INPUT_SAMPLE_RATE. */
+  handleAudio(chunk: PcmChunk): void {
+    if (this.closed || !this.stt) return;
+    this.stt.write(chunk);
+  }
+
+  handleMessage(message: ClientMessage): void {
+    if (this.closed) return;
+    switch (message.type) {
+      case "cleared": {
+        const turn = this.awaitingClear.get(message.turnId);
+        if (turn) this.finalizeInterrupted(turn, message.playedMs);
+        break;
+      }
+      case "playback_idle":
+        this.onPlaybackIdle();
+        break;
+      case "text": {
+        const text = message.text.trim();
+        if (!text) return;
+        this.clearSilenceTimer();
+        if (this.isAgentActive()) this.interrupt("typed message");
+        const merged = `${this.pendingUser} ${text}`.trim();
+        this.pendingUser = "";
+        void this.runTurn({ kind: "reply", userText: merged });
+        break;
+      }
+      case "hangup":
+        void this.close("caller hung up");
+        break;
+    }
+  }
+
+  async close(reason = "closed"): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.clearSilenceTimer();
+    this.turn?.abort.abort();
+    for (const t of this.awaitingClear.values()) clearTimeout(t.clearTimer);
+    this.setState("ended");
+    this.log.info({ reason, turns: this.history.length }, "call ended");
+    try {
+      await this.stt?.close();
+    } catch (err) {
+      this.log.warn({ err }, "error closing STT stream");
+    }
+  }
+
+  // ------------------------------------------------------------------ STT
+
+  private onSttEvent(event: STTEvent): void {
+    if (this.closed) return;
+    switch (event.type) {
+      case "speech_started":
+        this.clearSilenceTimer();
+        break;
+      case "interim":
+        this.interim = event.text;
+        if (event.text) {
+          this.clearSilenceTimer();
+          this.transport.sendJson({ type: "user_interim", text: `${this.pendingUser} ${event.text}`.trim() });
+          this.maybeBargeIn();
+        }
+        break;
+      case "final":
+        this.interim = "";
+        if (event.text) {
+          this.clearSilenceTimer();
+          this.pendingUser = `${this.pendingUser} ${event.text}`.trim();
+          this.transport.sendJson({ type: "user_interim", text: this.pendingUser });
+          this.maybeBargeIn();
+        }
+        break;
+      case "end_of_turn": {
+        const text = `${this.pendingUser} ${this.interim}`.trim();
+        if (!text) return;
+        if (this.isAgentActive()) this.interrupt("end of caller turn");
+        // interrupt() may have restored an unanswered user message into pendingUser.
+        const merged = `${this.pendingUser} ${this.interim}`.trim();
+        this.pendingUser = "";
+        this.interim = "";
+        void this.runTurn({ kind: "reply", userText: merged });
+        break;
+      }
+      case "error":
+        this.log.error({ err: event.error }, "STT error");
+        this.transport.sendJson({ type: "error", message: `Speech recognition error: ${event.error.message}` });
+        break;
+    }
+  }
+
+  private isAgentActive(): boolean {
+    return Boolean(this.turn && !this.turn.finished) || this.clientPlaying;
+  }
+
+  private maybeBargeIn(): void {
+    if (!this.isAgentActive()) return;
+    const heard = `${this.pendingUser} ${this.interim}`.trim();
+    const words = heard.split(/\s+/).filter(Boolean);
+    if (words.length < this.config.voice.barge_in_min_words) return;
+    if (this.looksLikeEcho(words)) {
+      this.log.info({ heard }, "ignored likely echo of agent audio");
+      return;
+    }
+    this.interrupt("caller barge-in");
+  }
+
+  /** If most of what we "heard" is the agent's own current words, it is speaker echo, not the caller. */
+  private looksLikeEcho(words: string[]): boolean {
+    const turn = this.turn ?? this.playingTurn;
+    if (!turn) return false;
+    const agentWords = new Set(normalizeWords(turn.text || turn.fixedText || ""));
+    if (agentWords.size === 0) return false;
+    const heard = normalizeWords(words.join(" "));
+    if (heard.length === 0) return false;
+    const overlap = heard.filter((w) => agentWords.has(w)).length / heard.length;
+    return overlap >= 0.8 && heard.length >= 3;
+  }
+
+  // ------------------------------------------------------------------ turns
+
+  private async runTurn(input: {
+    kind: TurnMetrics["kind"];
+    userText?: string;
+    fixedText?: string;
+    after?: "hangup";
+  }): Promise<void> {
+    if (this.closed) return;
+    this.clearSilenceTimer();
+    // A previous interrupted turn that the browser never acknowledged: settle it now so history stays ordered.
+    for (const pending of [...this.awaitingClear.values()]) this.finalizeInterrupted(pending, undefined);
+
+    const turn: Turn = {
+      id: ++this.turnCounter,
+      kind: input.kind,
+      abort: new AbortController(),
+      startedAt: performance.now(),
+      userText: input.userText,
+      fixedText: input.fixedText,
+      after: input.after,
+      text: "",
+      segments: [],
+      sentAudioMs: 0,
+      finished: false,
+      interrupted: false,
+      serverDone: false,
+      marks: {},
+    };
+    this.turn = turn;
+    const { signal } = turn.abort;
+
+    if (input.userText !== undefined) {
+      this.silencePrompts = 0;
+      this.history.push({ role: "user", content: input.userText });
+      this.transport.sendJson({ type: "user_final", turnId: turn.id, text: input.userText });
+      this.log.info({ turnId: turn.id, text: input.userText }, "caller");
+    }
+    this.setState("thinking");
+
+    const queue = new AsyncQueue<string>();
+    const chunker = new SentenceChunker();
+    const elapsed = () => performance.now() - turn.startedAt;
+
+    const producer = (async () => {
+      try {
+        if (input.fixedText !== undefined) {
+          turn.text = input.fixedText;
+          for (const c of [...chunker.push(`${input.fixedText} `), ...chunker.flush()]) queue.push(c);
+          return;
+        }
+        const messages: ChatMessage[] = [{ role: "system", content: this.systemPrompt }, ...this.history];
+        for await (const delta of this.providers.llm.stream({ messages, signal, maxTokens: 300, temperature: 0.5 })) {
+          if (signal.aborted) return;
+          turn.marks.llmFirstToken ??= elapsed();
+          turn.text += delta;
+          for (const c of chunker.push(delta)) {
+            turn.marks.firstChunk ??= elapsed();
+            queue.push(c);
+          }
+        }
+        for (const c of chunker.flush()) {
+          turn.marks.firstChunk ??= elapsed();
+          queue.push(c);
+        }
+      } finally {
+        queue.close();
+      }
+    })();
+
+    const consumer = (async () => {
+      for await (const sentence of queue) {
+        if (signal.aborted) return;
+        const previousText = turn.segments.map((s) => s.text).join(" ");
+        const ttsStartedAt = performance.now();
+        let segment: Segment | undefined;
+        for await (const chunk of this.providers.tts.synthesize(sentence, {
+          signal,
+          previousText,
+          language: this.config.agent.languages[0],
+        })) {
+          if (signal.aborted) return;
+          if (!segment) {
+            segment = { text: sentence, audioMs: 0 };
+            turn.segments.push(segment);
+            turn.marks.ttsFirstAudio ??= performance.now() - ttsStartedAt;
+            this.transport.sendJson({ type: "assistant_sentence", turnId: turn.id, text: sentence });
+          }
+          if (turn.firstAudioSentAt === undefined) {
+            turn.firstAudioSentAt = performance.now();
+            turn.marks.firstAudio = elapsed();
+            this.transport.sendJson({ type: "audio_start", turnId: turn.id });
+            this.playingTurn = turn;
+            this.clientPlaying = true;
+            this.setState("speaking");
+          }
+          const ms = pcmDurationMs(chunk, this.providers.tts.sampleRate);
+          segment.audioMs += ms;
+          turn.sentAudioMs += ms;
+          this.transport.sendAudio(chunk);
+        }
+      }
+    })();
+
+    const [produced, consumed] = await Promise.allSettled([producer, consumer]);
+    for (const result of [produced, consumed]) {
+      if (result.status === "rejected" && !isAbortError(result.reason) && !signal.aborted) {
+        const err = result.reason as Error;
+        this.log.error({ err, turnId: turn.id }, "turn failed");
+        this.transport.sendJson({ type: "error", message: err.message });
+      }
+    }
+    if (consumed.status === "rejected" && !signal.aborted) turn.abort.abort();
+
+    if (turn.finished || this.closed) return; // interrupted or call ended while running
+    turn.finished = true;
+    turn.serverDone = true;
+    if (this.turn === turn) this.turn = undefined;
+
+    const finalText = turn.segments.map((s) => s.text).join(" ").trim();
+    if (finalText) {
+      turn.historyIndex = this.history.push({ role: "assistant", content: finalText }) - 1;
+      this.log.info({ turnId: turn.id, text: finalText }, "agent");
+    }
+    this.transport.sendJson({ type: "agent_done", turnId: turn.id });
+    this.emitMetrics(turn);
+
+    if (turn.sentAudioMs === 0) {
+      // Nothing to play (error or empty reply): go straight back to listening.
+      this.clientPlaying = false;
+      this.afterPlayback(turn);
+    }
+  }
+
+  private onPlaybackIdle(): void {
+    this.clientPlaying = false;
+    const turn = this.playingTurn;
+    if (turn && turn.serverDone && !turn.interrupted) {
+      this.playingTurn = undefined;
+      this.afterPlayback(turn);
+    }
+  }
+
+  private afterPlayback(turn: Turn): void {
+    if (this.closed) return;
+    if (turn.after === "hangup") {
+      this.transport.sendJson({ type: "hangup", reason: "silence" });
+      void this.close("no response from caller");
+      this.transport.close();
+      return;
+    }
+    if (!this.turn) {
+      this.setState("listening");
+      this.startSilenceTimer();
+    }
+  }
+
+  /** Stop the agent: abort generation, flush browser audio, keep history truthful. */
+  private interrupt(reason: string): void {
+    const active = this.turn && !this.turn.finished ? this.turn : undefined;
+    const target = active ?? (this.clientPlaying ? this.playingTurn : undefined);
+    if (!target) return;
+    this.log.info({ turnId: target.id, reason, sentAudioMs: Math.round(target.sentAudioMs) }, "interrupt");
+    this.clearSilenceTimer();
+
+    target.interrupted = true;
+    target.finished = true;
+    target.abort.abort();
+    if (this.turn === target) this.turn = undefined;
+    if (this.playingTurn === target) this.playingTurn = undefined;
+    this.clientPlaying = false;
+
+    if (target.sentAudioMs === 0) {
+      // The caller heard nothing of this turn. Withdraw the user message it answered so it
+      // merges with what the caller is saying now, instead of leaving an unanswered turn.
+      if (target.userText !== undefined) {
+        const last = this.history.at(-1);
+        if (last?.role === "user" && last.content === target.userText) this.history.pop();
+        this.pendingUser = `${target.userText} ${this.pendingUser}`.trim();
+      }
+      this.emitMetrics(target);
+    } else {
+      this.transport.sendJson({ type: "clear", turnId: target.id });
+      this.awaitingClear.set(target.id, target);
+      target.clearTimer = setTimeout(() => this.finalizeInterrupted(target, undefined), this.clearAckTimeoutMs);
+    }
+    this.setState("listening");
+  }
+
+  /** Record only what the caller actually heard of an interrupted turn. */
+  private finalizeInterrupted(turn: Turn, playedMs: number | undefined): void {
+    if (!this.awaitingClear.delete(turn.id)) return;
+    clearTimeout(turn.clearTimer);
+    const estimate =
+      turn.firstAudioSentAt === undefined ? 0 : Math.min(turn.sentAudioMs, performance.now() - turn.firstAudioSentAt);
+    const heardMs = Math.max(0, Math.min(playedMs ?? estimate, turn.sentAudioMs));
+    const spoken = spokenText(turn.segments, heardMs);
+    const content = spoken ? `${spoken}…` : "";
+
+    if (turn.historyIndex !== undefined) {
+      if (content) this.history[turn.historyIndex] = { role: "assistant", content };
+      else this.history.splice(turn.historyIndex, 1);
+    } else if (content) {
+      this.history.push({ role: "assistant", content });
+    }
+    this.transport.sendJson({ type: "assistant_interrupted", turnId: turn.id, spokenText: spoken });
+    this.log.info({ turnId: turn.id, heardMs: Math.round(heardMs), spoken }, "agent interrupted");
+    if (!turn.serverDone) this.emitMetrics(turn);
+  }
+
+  // ------------------------------------------------------------------ silence
+
+  private startSilenceTimer(): void {
+    this.clearSilenceTimer();
+    this.silenceTimer = setTimeout(() => {
+      if (this.closed || this.isAgentActive() || this.pendingUser || this.interim) return;
+      if (this.silencePrompts === 0) {
+        this.silencePrompts++;
+        void this.runTurn({ kind: "reprompt", fixedText: this.config.voice.reprompt });
+      } else {
+        void this.runTurn({ kind: "goodbye", fixedText: this.config.voice.goodbye, after: "hangup" });
+      }
+    }, this.config.voice.silence_reprompt_ms);
+  }
+
+  private clearSilenceTimer(): void {
+    if (this.silenceTimer) clearTimeout(this.silenceTimer);
+    this.silenceTimer = undefined;
+  }
+
+  // ------------------------------------------------------------------ helpers
+
+  private setState(state: SessionState): void {
+    if (this.state === state) return;
+    this.state = state;
+    this.transport.sendJson({ type: "state", state });
+  }
+
+  private emitMetrics(turn: Turn): void {
+    const r = (v: number | undefined) => (v === undefined ? undefined : Math.round(v));
+    const metrics: TurnMetrics = {
+      turnId: turn.id,
+      kind: turn.kind,
+      llmFirstTokenMs: r(turn.marks.llmFirstToken),
+      firstChunkMs: r(turn.marks.firstChunk),
+      ttsFirstAudioMs: r(turn.marks.ttsFirstAudio),
+      firstAudioMs: r(turn.marks.firstAudio),
+      totalMs: Math.round(performance.now() - turn.startedAt),
+      audioMs: Math.round(turn.sentAudioMs),
+      chars: turn.text.length,
+      interrupted: turn.interrupted,
+    };
+    this.transport.sendJson({ type: "metrics", metrics });
+    this.log.info({ metrics }, "turn metrics");
+  }
+}
+
+function normalizeWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/** The text of the segments covering the first `heardMs` of audio, cut at a word boundary. */
+export function spokenText(segments: readonly Segment[], heardMs: number): string {
+  const parts: string[] = [];
+  let elapsed = 0;
+  for (const segment of segments) {
+    if (elapsed + segment.audioMs <= heardMs) {
+      parts.push(segment.text);
+      elapsed += segment.audioMs;
+      continue;
+    }
+    const fraction = segment.audioMs > 0 ? (heardMs - elapsed) / segment.audioMs : 0;
+    const words = segment.text.split(/\s+/);
+    const count = Math.floor(words.length * Math.max(0, fraction));
+    if (count > 0) parts.push(words.slice(0, count).join(" "));
+    break;
+  }
+  return parts.join(" ").trim();
+}
