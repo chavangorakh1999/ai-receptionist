@@ -81,6 +81,7 @@ if (usesAws) {
     return `account ${id.Account}, ${id.Arn?.split(":").pop()}, region ${region}`;
   });
 
+  const failuresBeforeBedrock = failures;
   if (credentialsOk && chosen.llm === "bedrock" && env.BEDROCK_MODEL_ID) {
     await check("Bedrock model", async () => {
       const { BedrockRuntimeClient, ConverseCommand } = await import("@aws-sdk/client-bedrock-runtime");
@@ -96,11 +97,13 @@ if (usesAws) {
     });
   }
 
-  if (credentialsOk && chosen.llm === "bedrock" && !env.BEDROCK_MODEL_ID) {
+  if (credentialsOk && chosen.llm === "bedrock" && (!env.BEDROCK_MODEL_ID || failures > failuresBeforeBedrock)) {
     await check("Bedrock models you can use", async () => {
       const lines = await suggestBedrockModels(env.BEDROCK_REGION || region);
       console.log(lines.map((l) => `      ${l}`).join("\n"));
-      throw new Error("pick one of the IDs above and set BEDROCK_MODEL_ID in .env (smaller models answer faster)");
+      throw new Error(
+        `${env.BEDROCK_MODEL_ID ? "replace" : "set"} BEDROCK_MODEL_ID in .env with one of the IDs above (smaller models answer faster)`,
+      );
     });
   }
 
