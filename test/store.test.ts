@@ -44,7 +44,7 @@ describe("ConversationStore", () => {
     expect(call?.transcript[2]?.toolCalls?.[0]).toMatchObject({ name: "check_availability", input: { date: "2026-12-11" } });
     expect(call?.transcript[3]).toMatchObject({ role: "tool", toolCallId: "t1", isError: false });
     expect(call?.toolExecutions).toEqual([
-      { tool: "check_availability", args: { date: "2026-12-11" }, status: "ok", result: undefined, at: new Date("2026-12-10T05:00:10Z") },
+      { tool: "check_availability", args: { date: "2026-12-11" }, status: "ok", write: false, result: undefined, at: new Date("2026-12-10T05:00:10Z") },
     ]);
     expect(call?.endedAt).toEqual(new Date("2026-12-10T05:02:00Z"));
   });

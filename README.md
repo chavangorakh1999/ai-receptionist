@@ -120,6 +120,16 @@ lists recent calls, and `npm run calls -- <id>` (the first characters of the id 
 
 Set `DATABASE_URL=postgres://…` to use your own Postgres server instead (the tables are created on start), or `STORE=none` to save nothing.
 
+## Callers and simultaneous calls
+
+Any number of calls can run at once, and each is its own conversation: its own history, its own tool confirmations and limits, its own cached tool results and its own saved record. One caller can never confirm, see or hear anything from another caller's call.
+
+Calls from the same person are linked by a caller id: on the test page, a random id the browser keeps (the page shows it; **New caller** starts afresh so you can test as someone else). When someone calls again within 90 days, the agent gets short notes on their last 3 calls: when, what tools actually did (for example the booking it made) and how the conversation ended. It uses them to understand "the appointment I booked", but checks with a tool before relying on them, and an earlier call never counts as a yes now. A browser id proves nothing about who someone is, so the agent never reveals details from earlier calls unless the caller has said them first. A phone number (phase 3) will be marked as verified by the phone network.
+
+`npm run calls -- --caller web:<id>` lists one caller's calls.
+
+Every tool call tells your MCP server which conversation and caller it is for, in `_meta`: `receptionist/conversation_id`, `receptionist/caller_id`, `receptionist/channel`, `receptionist/workspace_id` and `receptionist/caller_verified`. Use them to scope what you return, never as authentication on their own.
+
 ## Tuning
 
 | Symptom | Try |

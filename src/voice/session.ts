@@ -19,7 +19,15 @@ export type SessionState = "connecting" | "listening" | "thinking" | "speaking" 
 
 /** Messages the server sends to the browser (JSON). Audio is sent as binary frames. */
 export type ServerMessage =
-  | { type: "ready"; inputSampleRate: number; outputSampleRate: number; business: string; providers: Record<string, string> }
+  | {
+      type: "ready";
+      inputSampleRate: number;
+      outputSampleRate: number;
+      business: string;
+      providers: Record<string, string>;
+      /** This caller has called before and their earlier calls are part of the prompt. */
+      returningCaller: boolean;
+    }
   | { type: "state"; state: SessionState }
   | { type: "user_interim"; text: string }
   | { type: "user_final"; turnId: number; text: string; language: string }
@@ -129,6 +137,11 @@ export interface VoiceSessionOptions {
   knowledge?: { base: KnowledgeBase; inline: boolean };
   /** Saves the conversation after every turn and when it ends. */
   recorder?: ConversationRecorder;
+  /**
+   * Someone who has called before: a recap of their earlier calls (loaded before the greeting, given
+   * up after 1.5 s) and whether the channel vouches for who they are.
+   */
+  caller?: { verified: boolean; recap: () => Promise<string | undefined> };
 }
 
 export class VoiceSession {
@@ -141,7 +154,9 @@ export class VoiceSession {
   private readonly tools?: ToolGate;
   private readonly knowledge?: { base: KnowledgeBase; inline: boolean };
   private readonly recorder?: ConversationRecorder;
-  private readonly systemPrompt: string;
+  private systemPrompt: string;
+  private readonly caller?: VoiceSessionOptions["caller"];
+  private callerKnown = false;
 
   private state: SessionState = "connecting";
   private stt?: STTStream;
@@ -181,12 +196,17 @@ export class VoiceSession {
     this.tools = options.tools?.hasTools ? options.tools : undefined;
     this.knowledge = options.knowledge;
     this.recorder = options.recorder;
-    this.systemPrompt = buildVoiceSystemPrompt(this.config, new Date(), {
+    this.caller = options.caller;
+    this.systemPrompt = buildVoiceSystemPrompt(this.config, new Date(), this.promptOptions());
+    this.callerLanguage = this.config.agent.languages[0] ?? "en";
+  }
+
+  private promptOptions() {
+    return {
       hasTools: Boolean(this.tools),
       knowledge: this.knowledge?.inline ? KnowledgeBase.format(this.knowledge.base.chunks) : undefined,
       knowledgeSearch: Boolean(this.knowledge && !this.knowledge.inline),
-    });
-    this.callerLanguage = this.config.agent.languages[0] ?? "en";
+    };
   }
 
   /** A fixed line in the caller's language. */
@@ -207,7 +227,33 @@ export class VoiceSession {
     return this.state;
   }
 
+  /** Whether this caller's earlier calls are part of the prompt. */
+  get returningCaller(): boolean {
+    return this.callerKnown;
+  }
+
   async start(): Promise<void> {
+    if (this.caller) {
+      let timer: NodeJS.Timeout | undefined;
+      const recap = await Promise.race([
+        this.caller.recap().catch((err: unknown) => {
+          this.log.warn({ err }, "could not load the caller's earlier calls");
+          return undefined;
+        }),
+        new Promise<undefined>((r) => {
+          timer = globalThis.setTimeout(r, 1500) as unknown as NodeJS.Timeout;
+        }),
+      ]);
+      clearTimeout(timer);
+      if (recap) {
+        this.callerKnown = true;
+        this.systemPrompt = buildVoiceSystemPrompt(this.config, new Date(), {
+          ...this.promptOptions(),
+          caller: { recap, verified: this.caller.verified },
+        });
+      }
+      if (this.closed) return;
+    }
     this.stt = await this.providers.stt.open({
       language: sttLanguage(this.config),
       languages: this.config.agent.languages,
@@ -224,6 +270,7 @@ export class VoiceSession {
       outputSampleRate: this.providers.tts.sampleRate,
       business: this.config.business.name,
       providers: { stt: this.providers.stt.id, llm: this.providers.llm.id, tts: this.providers.tts.id },
+      returningCaller: this.callerKnown,
     });
     this.log.info({ providers: [this.providers.stt.id, this.providers.llm.id, this.providers.tts.id] }, "call started");
     void this.runTurn({ kind: "greeting", fixedText: this.line(this.config.agent.greeting, this.config.agent.languages[0]) });

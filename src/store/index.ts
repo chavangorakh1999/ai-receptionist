@@ -48,10 +48,17 @@ const SCHEMA = [
     unique (conversation_id, seq)
   )`,
   `create index if not exists conversations_started on conversations (workspace_id, started_at desc)`,
+  // Added after the first release: who called, so a caller's calls can be found together.
+  `alter table conversations add column if not exists caller_id text`,
+  `create index if not exists conversations_caller on conversations (workspace_id, caller_id, started_at desc)`,
 ];
 
 export interface ConversationStart {
   id: string;
+  /** Tenancy: every query is scoped to one workspace. */
+  workspaceId?: string;
+  /** The same person across calls (see CallContext.callerId). */
+  callerId?: string;
   channel: string;
   business: string;
   startedAt: Date;
@@ -60,6 +67,7 @@ export interface ConversationStart {
 
 export interface ConversationSummary {
   id: string;
+  callerId?: string;
   channel: string;
   business: string;
   startedAt: Date;
@@ -72,7 +80,7 @@ export interface ConversationSummary {
 
 export interface ConversationDetail extends ConversationSummary {
   transcript: ChatMessage[];
-  toolExecutions: Array<{ tool: string; args: Record<string, unknown>; status: string; result?: string; at: Date }>;
+  toolExecutions: Array<{ tool: string; args: Record<string, unknown>; status: string; write: boolean; result?: string; at: Date }>;
 }
 
 /**
@@ -135,9 +143,9 @@ export class ConversationStore {
 
   async start(c: ConversationStart): Promise<void> {
     await this.sql.query(
-      `insert into conversations (id, channel, business, started_at, providers) values ($1, $2, $3, $4, $5)
-       on conflict (id) do nothing`,
-      [c.id, c.channel, c.business, c.startedAt.toISOString(), JSON.stringify(c.providers)],
+      `insert into conversations (id, workspace_id, caller_id, channel, business, started_at, providers)
+       values ($1, $2, $3, $4, $5, $6, $7) on conflict (id) do nothing`,
+      [c.id, c.workspaceId ?? "default", c.callerId ?? null, c.channel, c.business, c.startedAt.toISOString(), JSON.stringify(c.providers)],
     );
   }
 
@@ -174,25 +182,53 @@ export class ConversationStore {
     ]);
   }
 
-  async list(limit = 20): Promise<ConversationSummary[]> {
+  /** Recent calls, newest first; only one caller's with `callerId`. */
+  async list(limit = 20, filter: { callerId?: string; workspaceId?: string } = {}): Promise<ConversationSummary[]> {
     const { rows } = await this.sql.query<Row>(
       `select c.*,
          (select count(*) from messages m where m.conversation_id = c.id and m.role in ('user', 'assistant') and m.content <> '')::int as message_count,
          (select content from messages m where m.conversation_id = c.id and m.role = 'user' order by seq limit 1) as first_caller_message
-       from conversations c order by started_at desc limit $1`,
-      [limit],
+       from conversations c
+       where c.workspace_id = $2 and ($3::text is null or c.caller_id = $3)
+       order by started_at desc limit $1`,
+      [limit, filter.workspaceId ?? "default", filter.callerId ?? null],
     );
     return rows.map(toSummary);
   }
 
-  async get(id: string): Promise<ConversationDetail | undefined> {
-    const [row] = (await this.sql.query<Row>("select c.*, 0 as message_count from conversations c where id = $1 or id like $2 limit 1", [id, `${id}%`])).rows;
+  /**
+   * A caller's earlier calls (newest first, without `excludeId`), for context in a new call.
+   * Scoped to the workspace and caller: nothing from anyone else's conversations.
+   */
+  async callerHistory(
+    callerId: string,
+    options: { workspaceId?: string; excludeId?: string; limit?: number; sinceDays?: number } = {},
+  ): Promise<ConversationDetail[]> {
+    const since = new Date(Date.now() - (options.sinceDays ?? 90) * 86400000).toISOString();
+    const { rows } = await this.sql.query<{ id: string }>(
+      `select id from conversations
+       where workspace_id = $1 and caller_id = $2 and id <> $3 and started_at >= $4
+       order by started_at desc limit $5`,
+      [options.workspaceId ?? "default", callerId, options.excludeId ?? "", since, options.limit ?? 3],
+    );
+    const details = await Promise.all(rows.map((r) => this.get(r.id, { exact: true })));
+    return details.filter((d): d is ConversationDetail => d !== undefined);
+  }
+
+  async get(id: string, options: { exact?: boolean } = {}): Promise<ConversationDetail | undefined> {
+    const [row] = (
+      await this.sql.query<Row>("select c.*, 0 as message_count from conversations c where id = $1 or ($3 = false and id like $2) limit 1", [
+        id,
+        `${id.replace(/[%_\\]/g, "")}%`,
+        Boolean(options.exact),
+      ])
+    ).rows;
     if (!row) return undefined;
     const messages = await this.sql.query<{ role: ChatMessage["role"]; content: string; tool_calls: ChatMessage["toolCalls"] | null; tool_call_id: string | null; name: string | null; is_error: boolean | null }>(
       "select * from messages where conversation_id = $1 order by seq",
       [row.id],
     );
-    const tools = await this.sql.query<{ tool: string; args: Record<string, unknown>; status: string; result: string | null; created_at: string | Date }>(
+    const tools = await this.sql.query<{ tool: string; args: Record<string, unknown>; status: string; is_write: boolean; result: string | null; created_at: string | Date }>(
       "select * from tool_executions where conversation_id = $1 order by seq",
       [row.id],
     );
@@ -206,7 +242,7 @@ export class ConversationStore {
         ...(m.name ? { name: m.name } : {}),
         ...(m.is_error !== null ? { isError: m.is_error } : {}),
       })),
-      toolExecutions: tools.rows.map((t) => ({ tool: t.tool, args: t.args, status: t.status, result: t.result ?? undefined, at: new Date(t.created_at) })),
+      toolExecutions: tools.rows.map((t) => ({ tool: t.tool, args: t.args, status: t.status, write: t.is_write, result: t.result ?? undefined, at: new Date(t.created_at) })),
     };
   }
 
@@ -251,6 +287,7 @@ export type SavedExecution = ToolExecution & { result?: string };
 
 interface Row {
   id: string;
+  caller_id: string | null;
   channel: string;
   business: string;
   started_at: string | Date;
@@ -264,6 +301,7 @@ interface Row {
 function toSummary(r: Row): ConversationSummary {
   return {
     id: r.id,
+    callerId: r.caller_id ?? undefined,
     channel: r.channel,
     business: r.business,
     startedAt: new Date(r.started_at),

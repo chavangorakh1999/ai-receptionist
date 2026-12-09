@@ -44,6 +44,23 @@ function onCallEnded() {
   $("level").style.width = "0";
 }
 
+// This browser's caller id: the server uses it to keep this person's calls together and to give the
+// agent context from their earlier calls. "New caller" starts afresh, to test as someone else.
+function callerId() {
+  let id = localStorage.getItem("receptionist.caller");
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem("receptionist.caller", id);
+  }
+  return id;
+}
+
+$("new-caller").addEventListener("click", () => {
+  localStorage.removeItem("receptionist.caller");
+  $("caller").textContent = `Caller ${callerId().slice(0, 8)}`;
+});
+$("caller").textContent = `Caller ${callerId().slice(0, 8)}`;
+
 class Call {
   static async start() {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -52,7 +69,7 @@ class Call {
     const ctx = new AudioContext({ latencyHint: "interactive" });
     await ctx.audioWorklet.addModule("/mic-worklet.js");
     const protocol = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${protocol}://${location.host}/voice`);
+    const ws = new WebSocket(`${protocol}://${location.host}/voice?caller=${encodeURIComponent(callerId())}`);
     ws.binaryType = "arraybuffer";
     await new Promise((resolve, reject) => {
       ws.onopen = resolve;
@@ -98,6 +115,7 @@ class Call {
         this.outputRate = msg.outputSampleRate;
         $("title").textContent = `${msg.business} — test call`;
         $("providers").textContent = `${msg.providers.stt} · ${msg.providers.llm} · ${msg.providers.tts}`;
+        if (msg.returningCaller) addLine("system", "Returning caller: the agent has notes from your earlier calls.");
         break;
       case "state":
         setState(msg.state);

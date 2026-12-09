@@ -1,6 +1,6 @@
 import { McpConfigSchema } from "./config.js";
 import type { ToolBackend } from "./gate.js";
-import type { CatalogueTool, McpHost, ToolCallResult } from "./host.js";
+import type { CatalogueTool, McpHost, ToolCallResult, CallOptions } from "./host.js";
 
 /** A tool the receptionist provides itself (e.g. knowledge search), offered alongside MCP tools. */
 export interface LocalTool {
@@ -41,13 +41,13 @@ export class ToolSet implements ToolBackend {
     return { limits: this.host?.config.limits ?? DEFAULT_LIMITS };
   }
 
-  call(tool: CatalogueTool, args: Record<string, unknown>, cacheKey?: string): Promise<ToolCallResult> {
+  call(tool: CatalogueTool, args: Record<string, unknown>, options?: CallOptions): Promise<ToolCallResult> {
     if (tool.server === "builtin") {
       const local = this.local.get(tool.tool);
       if (!local) throw new Error(`Unknown built-in tool ${tool.tool}`);
       return local.run(args);
     }
     if (!this.host) throw new Error("No MCP servers are configured");
-    return this.host.call(tool, args, cacheKey);
+    return this.host.call(tool, args, options);
   }
 }

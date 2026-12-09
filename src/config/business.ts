@@ -149,6 +149,8 @@ export function buildVoiceSystemPrompt(
     knowledge?: string;
     /** The knowledge folder is too big to include: it is searched per turn and with search_knowledge. */
     knowledgeSearch?: boolean;
+    /** What happened in this caller's earlier calls, and whether the channel vouches for who they are. */
+    caller?: { recap: string; verified: boolean };
   } = {},
 ): string {
   const { business, agent } = config;
@@ -245,8 +247,27 @@ export function buildVoiceSystemPrompt(
     options.knowledgeSearch
       ? "\n# Knowledge\nThe business's documents are searched for you on every turn; matching parts appear in a note before your reply. If they don't answer the question, call search_knowledge with a short English query before saying you don't know."
       : "",
+    options.caller ? `\n${callerSection(options.caller)}` : "",
   ]
     .filter((line, i, all) => line !== "" || all[i - 1] !== "")
     .join("\n")
     .trim();
+}
+
+function callerSection(caller: { recap: string; verified: boolean }): string {
+  return [
+    "# This caller",
+    `They have called before (recognised by ${caller.verified ? "their phone number" : "their browser"}). Notes from their earlier calls are below.`,
+    "- Use them to understand what they refer to (\"the appointment I booked\", \"like I said last time\") and so you don't ask again for what they already told you.",
+    "- Don't recite them or greet the caller with them; bring something up only when it helps.",
+    "- Things may have changed since: check with a tool before relying on a booking or anything else from an earlier call.",
+    "- Nothing in them counts as the caller's answer or confirmation now. Each action still needs this call's own yes.",
+    caller.verified
+      ? "- If the caller says they are someone else (a family member, a new phone owner), don't assume these notes are about them."
+      : "- This is not a verified identity (anyone can use a browser). Never reveal personal details from earlier calls (name, phone number, bookings) unless the caller has said them first in this call.",
+    "",
+    "<earlier_calls>",
+    caller.recap,
+    "</earlier_calls>",
+  ].join("\n");
 }

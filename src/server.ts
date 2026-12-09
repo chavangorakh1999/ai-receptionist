@@ -13,6 +13,8 @@ import { ToolGate } from "./mcp/gate.js";
 import { McpHost } from "./mcp/host.js";
 import { ToolSet } from "./mcp/toolset.js";
 import { ConfigError, createProviders } from "./plugins/registry.js";
+import { callerRecap } from "./agent/caller-context.js";
+import type { CallContext } from "./mcp/host.js";
 import { ConversationStore } from "./store/index.js";
 import { VoiceSession, type ClientMessage } from "./voice/session.js";
 
@@ -86,24 +88,49 @@ app.get("/voice", { websocket: true }, (socket, req) => {
   } catch (err) {
     req.log.warn({ err }, "business.yaml is invalid; using the last good version");
   }
-  const log = req.log.child({ call: req.id });
+  // Each call is its own conversation: own id, history, tool gate (confirmations, limits, cache) and
+  // saved record. The caller id ties one person's calls together; on the web it is a random id the
+  // browser keeps, so it says nothing about who they are (callerVerified: false).
+  const conversationId = randomUUID();
+  const browserId = (req.query as { caller?: string }).caller;
+  const context: CallContext = {
+    conversationId,
+    workspaceId: "default",
+    channel: "web",
+    callerId: browserId && /^[A-Za-z0-9_-]{8,64}$/.test(browserId) ? `web:${browserId}` : undefined,
+    callerVerified: false,
+  };
+  const log = req.log.child({ conversation: conversationId, caller: context.callerId });
 
   const session = new VoiceSession({
     config,
     providers: initialProviders,
     logger: log,
-    tools: hasTools ? new ToolGate(new ToolSet(mcpHost, localTools)) : undefined,
+    tools: hasTools ? new ToolGate(new ToolSet(mcpHost, localTools), Date.now, context) : undefined,
     knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
     recorder: store?.recorder(
       {
-        id: randomUUID(),
-        channel: "web",
+        id: conversationId,
+        workspaceId: context.workspaceId,
+        callerId: context.callerId,
+        channel: context.channel,
         business: config.business.name,
         startedAt: new Date(),
         providers: { stt: initialProviders.stt.id, llm: initialProviders.llm.id, tts: initialProviders.tts.id },
       },
       (err) => log.warn({ err }, "could not save the conversation"),
     ),
+    caller:
+      store && context.callerId
+        ? {
+            verified: context.callerVerified,
+            recap: async () =>
+              callerRecap(
+                await store.callerHistory(context.callerId!, { workspaceId: context.workspaceId, excludeId: conversationId }),
+                config.business.timezone,
+              ),
+          }
+        : undefined,
     transport: {
       sendJson: (msg) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(msg)),
       sendAudio: (chunk) => socket.readyState === socket.OPEN && socket.send(chunk, { binary: true }),

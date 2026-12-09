@@ -153,9 +153,14 @@ export class McpHost {
     this.catalogue = catalogue;
   }
 
-  /** Calls a tool with a timeout. Read results with cache_ttl are reused. Never retries. */
-  async call(tool: CatalogueTool, args: Record<string, unknown>, cacheKey?: string): Promise<ToolCallResult> {
+  /**
+   * Calls a tool with a timeout. Never retries. Read results with cache_ttl are reused, but only
+   * within the same conversation: one caller never gets a result fetched for another.
+   * The conversation and caller go to the server in `_meta`, so it can scope what it returns.
+   */
+  async call(tool: CatalogueTool, args: Record<string, unknown>, options: CallOptions = {}): Promise<ToolCallResult> {
     const ttl = tool.rule.cache_ttl;
+    const cacheKey = options.cacheKey && options.context ? `${options.context.conversationId}|${options.cacheKey}` : undefined;
     if (cacheKey && ttl && !tool.write) {
       const hit = this.cache.get(cacheKey);
       if (hit && Date.now() - hit.at < ttl * 1000) return hit.result;
@@ -163,7 +168,11 @@ export class McpHost {
     const client = this.clients.get(tool.server);
     if (!client) throw new Error(`MCP server "${tool.server}" is not connected`);
     const timeout = tool.rule.timeout_ms ?? this.config.servers[tool.server]!.timeout_ms;
-    const raw = (await client.callTool({ name: tool.tool, arguments: args }, undefined, { timeout })) as {
+    const raw = (await client.callTool(
+      { name: tool.tool, arguments: args, ...(options.context ? { _meta: callMeta(options.context) } : {}) },
+      undefined,
+      { timeout },
+    )) as {
       isError?: boolean;
       content?: Array<{ type: string; text?: string }>;
       structuredContent?: unknown;
@@ -181,4 +190,31 @@ export class McpHost {
     await Promise.all([...this.clients.values()].map((c) => c.close().catch(() => undefined)));
     this.clients.clear();
   }
+}
+
+/** Who a tool call is for. Every conversation has its own; nothing is shared between them. */
+export interface CallContext {
+  conversationId: string;
+  workspaceId: string;
+  channel: string;
+  /** The same person across calls: a phone number on the phone, a browser id on the web. */
+  callerId?: string;
+  /** Whether the channel vouches for callerId (a phone network does; a browser id can be made up). */
+  callerVerified: boolean;
+}
+
+export interface CallOptions {
+  cacheKey?: string;
+  context?: CallContext;
+}
+
+/** What an MCP server sees in `_meta` of every tool call. Never a substitute for authentication. */
+export function callMeta(c: CallContext): Record<string, unknown> {
+  return {
+    "receptionist/conversation_id": c.conversationId,
+    "receptionist/workspace_id": c.workspaceId,
+    "receptionist/channel": c.channel,
+    ...(c.callerId ? { "receptionist/caller_id": c.callerId } : {}),
+    "receptionist/caller_verified": c.callerVerified,
+  };
 }

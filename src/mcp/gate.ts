@@ -1,15 +1,15 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import AjvModule from "ajv";
 import type { ToolCall, ToolSpec } from "../sdk/types.js";
 import { localized } from "../voice/language.js";
 import type { McpConfig } from "./config.js";
-import type { CatalogueTool, ToolCallResult } from "./host.js";
+import type { CallContext, CallOptions, CatalogueTool, ToolCallResult } from "./host.js";
 
 /** What the gate needs from the MCP host: the catalogue and a way to call a tool. */
 export interface ToolBackend {
   readonly tools: readonly CatalogueTool[];
   readonly config: Pick<McpConfig, "limits">;
-  call(tool: CatalogueTool, args: Record<string, unknown>, cacheKey?: string): Promise<ToolCallResult>;
+  call(tool: CatalogueTool, args: Record<string, unknown>, options?: CallOptions): Promise<ToolCallResult>;
 }
 
 export type ToolOutcomeStatus =
@@ -77,6 +77,8 @@ export class ToolGate {
   constructor(
     private readonly backend: ToolBackend,
     private readonly now: () => number = Date.now,
+    /** The conversation this gate belongs to: scopes the read cache and goes to tools in `_meta`. */
+    private readonly context: CallContext = { conversationId: randomUUID(), workspaceId: "default", channel: "unknown", callerVerified: false },
   ) {}
 
   /** Tools to offer the model this turn. */
@@ -133,7 +135,7 @@ export class ToolGate {
     if (tool.rule.policy === "confirm") this.pending = undefined; // a confirmation is used once
     const started = this.now();
     try {
-      const result = await this.backend.call(tool, call.input, `${tool.name}:${hashArgs(call.input)}`);
+      const result = await this.backend.call(tool, call.input, { cacheKey: `${tool.name}:${hashArgs(call.input)}`, context: this.context });
       const status: ToolOutcomeStatus = result.isError ? "error" : "ok";
       this.record(tool, call.input, status);
       const note =
