@@ -79,6 +79,8 @@ export class ToolGate {
     private readonly now: () => number = Date.now,
     /** The conversation this gate belongs to: scopes the read cache and goes to tools in `_meta`. */
     private readonly context: CallContext = { conversationId: randomUUID(), workspaceId: "default", channel: "unknown", callerVerified: false },
+    /** Messages are answered more slowly than a call: give the caller longer to say yes. */
+    private readonly options: { minConfirmTtlSeconds?: number } = {},
   ) {}
 
   /** Tools to offer the model this turn. */
@@ -123,7 +125,7 @@ export class ToolGate {
         tool: tool.name,
         argsHash: hashArgs(call.input),
         turnId: ctx.turnId,
-        expiresAt: this.now() + this.backend.config.limits.confirm_ttl_seconds * 1000,
+        expiresAt: this.now() + Math.max(this.backend.config.limits.confirm_ttl_seconds, this.options.minConfirmTtlSeconds ?? 0) * 1000,
       };
       return {
         status: "needs_confirmation",

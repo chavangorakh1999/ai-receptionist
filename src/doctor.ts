@@ -8,6 +8,7 @@ import { McpHost } from "./mcp/host.js";
 import { awsRegion, choices, createProviders } from "./plugins/registry.js";
 import { AwsTranscribeSTT } from "./plugins/stt-aws-transcribe.js";
 import { ConversationStore } from "./store/index.js";
+import { enabledChannels } from "./messaging/http.js";
 
 /** Checks config and keys, then makes one cheap request to each provider. */
 const ok = (msg: string) => console.log(`  ✔ ${msg}`);
@@ -223,6 +224,19 @@ await check("MCP tools", async () => {
   } finally {
     await host.close();
   }
+});
+
+await check("message channels", async () => {
+  const groups: Record<string, string[]> = {
+    "WhatsApp Cloud API": ["WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN"],
+    Twilio: ["TWILIO_AUTH_TOKEN", "PUBLIC_URL"],
+  };
+  for (const [name, keys] of Object.entries(groups)) {
+    const missing = keys.filter((k) => !env[k]);
+    if (missing.length && missing.length < keys.length) throw new Error(`${name} is half set up: missing ${missing.join(", ")}`);
+  }
+  const on = enabledChannels(env);
+  return on.length ? on.join(", ") : "none (optional; see docs/integrations.md)";
 });
 
 await check("saved calls", async () => {

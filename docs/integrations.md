@@ -1,0 +1,114 @@
+# Connecting calls, WhatsApp and messages
+
+One receptionist answers on every channel, with the same business folder, tools, knowledge and saved conversations. A phone number is the same contact everywhere: a WhatsApp chat sees the call before it, and the other way round (see [Callers](../README.md#callers-and-simultaneous-calls)).
+
+| Channel | Status | How |
+|---|---|---|
+| Browser voice call | Ready | The test page at `/` |
+| WhatsApp (Meta Cloud API) | Ready | [WhatsApp Cloud API](#whatsapp-cloud-api) |
+| WhatsApp or SMS through Twilio | Ready | [Twilio](#twilio-sms-and-whatsapp) |
+| Your website chat, app, or another provider | Ready | [Messages API](#messages-api) |
+| Phone calls (a real number) | Next (phase 3) | [Phone calls](#phone-calls) |
+
+Each channel turns on when its settings are in `.env`; the start-up banner lists the ones that are on. Webhooks need the server reachable over HTTPS at a public address. For trying it on your laptop, a tunnel such as `cloudflared tunnel --url http://localhost:3000` or `ngrok http 3000` gives you one.
+
+## How replies look on each channel
+
+Voice replies are plain speech. Text replies follow the channel:
+
+- **WhatsApp:** one to three short lines. Details people will want to look back at (a confirmed booking, an order, an address, prices, options) go on their own lines with the label in bold, like `*Date:* Fri, 11 Dec`. Lists use `- `.
+- **SMS:** plain text, no symbols or emoji, short; details on their own lines (`Date: Fri, 11 Dec`).
+- **Chat (messages API):** short lines, details on their own lines, `- ` lists, no other symbols.
+
+Add your own rules per channel in `business/business.yaml`, on top of your general `instructions`:
+
+```yaml
+channels:
+  whatsapp: |
+    - After booking, always send: service, date, time, doctor, and our address with the Google Maps link.
+    - Sign off confirmations with "See you soon!"
+  sms: |
+    - Keep it to one message. Never send prices by SMS.
+  voice: |
+    - Before hanging up after a booking, remind them to bring old X-rays.
+```
+
+Things that apply on every channel ("always ask for the patient's name", "never quote braces prices") belong in `instructions`.
+
+A text conversation stays open while messages keep coming within `messages.session_minutes` (30 by default); after that, the next message starts a new conversation, with notes from the earlier ones. Bookings and other changes still need a "yes" in a later message, and that yes is accepted for up to 15 minutes. Voice notes and photos get `messages.unsupported_reply` for now.
+
+## WhatsApp Cloud API
+
+Meta's own API: a WhatsApp Business number answered by this server.
+
+1. In [Meta for Developers](https://developers.facebook.com/), create an app of type **Business** and add the **WhatsApp** product. Follow Meta's [Cloud API get-started guide](https://developers.facebook.com/docs/whatsapp/cloud-api/get-started) to add and verify your business phone number.
+2. Copy into `.env`:
+
+   ```bash
+   WHATSAPP_PHONE_NUMBER_ID=   # WhatsApp > API Setup > Phone number ID
+   WHATSAPP_ACCESS_TOKEN=      # a permanent token from a System User with whatsapp_business_messaging
+   WHATSAPP_APP_SECRET=        # App settings > Basic > App secret (to check webhook signatures)
+   WHATSAPP_VERIFY_TOKEN=      # any random string you choose
+   # WHATSAPP_API_VERSION=v23.0  # the Graph API version; check Meta's docs for the current one
+   ```
+
+3. Restart the server. It should list `WhatsApp Cloud API` under Messages.
+4. In the app's **WhatsApp > Configuration**, set the webhook callback URL to `https://<your-server>/webhooks/whatsapp`, enter the same verify token, and subscribe to the **messages** field.
+5. Send a WhatsApp message to the business number. `npm run calls` shows the conversation.
+
+Every webhook is checked against your app secret, and Meta's repeat deliveries are answered only once. The agent replies within WhatsApp's 24-hour customer service window, which opens when the customer writes; messages you start yourself (reminders, follow-ups) need approved templates and aren't sent by this server yet.
+
+## Twilio (SMS and WhatsApp)
+
+1. In the [Twilio console](https://console.twilio.com/), get a number that can send SMS, or set up a WhatsApp sender (or the WhatsApp sandbox for testing).
+2. Add to `.env`:
+
+   ```bash
+   TWILIO_AUTH_TOKEN=          # Account Info > Auth Token (to check webhook signatures)
+   PUBLIC_URL=https://<your-server>   # exactly the address Twilio calls, no trailing slash
+   ```
+
+3. Restart. It should list `Twilio SMS and WhatsApp` under Messages.
+4. In the number's (or WhatsApp sender's) messaging settings, set **A message comes in** to webhook `https://<your-server>/webhooks/twilio`, method `POST`.
+5. Text the number.
+
+Every request is checked against your auth token and `PUBLIC_URL`; if they don't match exactly (http vs https, a trailing slash, a different host), Twilio's messages are refused with 403. The reply goes back in the webhook response, on the channel the message came in on.
+
+## Messages API
+
+For your own website chat or app, or any messaging provider that isn't built in (Gupshup, Interakt, MSG91, Telegram…): forward each incoming message to the API and send back the reply.
+
+```bash
+MESSAGES_API_KEY=           # a long random string; every request must send it
+```
+
+```bash
+curl -X POST https://<your-server>/api/messages \
+  -H "Authorization: Bearer $MESSAGES_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"from": "+91 98765 43210", "channel": "whatsapp", "text": "Are you open on Sunday?"}'
+```
+
+```json
+{ "reply": "We're closed on Sundays, but open Monday from 10 am. Want me to find you a time?", "conversation_id": "…", "tools": [] }
+```
+
+- `from`: the sender's phone number (any format) or, for anonymous chat, any stable id for that visitor.
+- `channel`: `whatsapp`, `sms` or `chat` (default). It decides how the reply is formatted.
+- A `204` response means the message was ignored (empty, or the sender is over 30 messages in 10 minutes).
+
+A phone number sent here is trusted as the sender's identity, so only call this API from your own backend, never straight from a browser.
+
+## Phone calls
+
+Answering a real phone number is the next milestone (phase 3). The plan, so you can prepare:
+
+- A telephony provider (Twilio, Plivo, Exotel or Vonage) streams the call's audio to this server over a WebSocket, into the same voice engine the browser test page uses, so barge-in, thinking sounds, tools and languages work the same.
+- The caller's number becomes their identity, verified by the phone network, and links to their WhatsApp and SMS conversations.
+- Transfer to a person, voicemail and missed-call follow-up by WhatsApp or SMS.
+
+Until then, use the browser test page; type a number in **Call as phone number** to see how a call from that number would be handled.
+
+## Running more than one server
+
+Open text conversations and pending confirmations are kept in the server's memory, and each sender's messages are handled one at a time there. Run one server process per business for now, or route each sender to the same instance.

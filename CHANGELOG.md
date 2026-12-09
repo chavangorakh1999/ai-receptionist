@@ -15,3 +15,6 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Callers identified by phone number across calls and messages, several people per number, and notes from earlier conversations.
 - One `business/` folder for any kind of business: description, instructions, tools and knowledge.
 - `npm run doctor` to check configuration and keys.
+- Text channels: WhatsApp Cloud API, Twilio SMS and WhatsApp, and a messages API for your own chat or app, sharing tools, knowledge, the outcome guard and saved conversations with calls.
+- Replies formatted per channel, and per-channel business instructions (`channels:` in `business.yaml`).
+- Clean shutdown on Ctrl+C or SIGTERM, saving open conversations.

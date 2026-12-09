@@ -48,6 +48,18 @@ instructions: |
   - Never give a diagnosis or suggest medicines, even if asked. Say the dentist will check.
   - Never quote a price that isn't in the price list.
 
+# Extra rules for one channel, on top of the instructions above. Formatting (bold labels on
+# WhatsApp, plain text on SMS, plain speech on calls) is handled for you.
+channels:
+  whatsapp: |
+    - After a booking, always send the details on separate lines: treatment, date, time, doctor,
+      and the clinic address.
+    - Never send X-ray or treatment advice over WhatsApp; ask them to come in.
+  sms: |
+    - Keep it to one short message. Don't send prices by SMS; offer a call instead.
+  voice: |
+    - After a booking, remind them to bring any old X-rays or reports.
+
 # Short facts. Longer documents go in knowledge/.
 facts: |
   Doctors: Dr. Anjali Sharma (general and cosmetic dentistry), Dr. Rohan Kulkarni (orthodontics, Tuesdays and Fridays only).

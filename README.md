@@ -5,11 +5,12 @@
 
 An open-source, self-hosted AI receptionist for any business. It answers in a natural voice and in the caller's language, uses your business's own systems through MCP tools, and saves every conversation. You bring your own API keys, so there's no per-minute markup and your callers' data stays on your servers.
 
-> **Status: early (pre-0.1).** Calls run from a browser test page today; phone numbers and WhatsApp come next ([roadmap](#roadmap)). Expect breaking changes.
+> **Status: early (pre-0.1).** Voice calls run from a browser test page, and WhatsApp, SMS and chat messages work today; real phone numbers come next ([roadmap](#roadmap)). Expect breaking changes.
 
 ## Features
 
 - **Natural voice calls:** streaming speech-to-text, LLM and text-to-speech, with barge-in, end-of-turn detection, thinking sounds, "let me check" before live lookups, silence handling and a call time limit. Latency is shown for every turn.
+- **Calls, WhatsApp, SMS and chat:** one receptionist on every channel, with replies laid out for each (plain speech on calls, bold labelled details on WhatsApp, plain text on SMS). See [docs/integrations.md](docs/integrations.md).
 - **Speaks like your callers:** replies in the language they're speaking (English, Hindi and more), in everyday speech rather than translation.
 - **Any business, one folder:** describe your business and write your own instructions in `business/`; nothing in the code is tied to one trade.
 - **Does real work, safely:** your calendar, CRM or ordering system as MCP tools, behind a policy engine. Bookings and other changes are read back and run only after the caller says yes, and the agent can't claim something was done unless a tool did it.
@@ -97,6 +98,10 @@ Everything the receptionist knows about the business is in one folder, [`busines
 | [`knowledge/`](business/knowledge) | Longer documents it answers from: menus, price lists, policies, FAQs. See [Knowledge](#knowledge). |
 
 Changes to `business.yaml` apply to the next call; restart after changing tools or knowledge. `npm run doctor` checks all three.
+
+## Channels: calls, WhatsApp, SMS and chat
+
+The same receptionist answers WhatsApp (Meta's Cloud API or Twilio), SMS (Twilio) and your own chat or app (a small HTTP API), alongside voice calls. Each turns on when its keys are in `.env`, and a phone number is the same contact on every channel. Replies are formatted for the channel automatically, and `channels:` in `business.yaml` adds your own rules per channel, such as "after a booking, always send the address". Setup for each provider, step by step: **[docs/integrations.md](docs/integrations.md)**. Real phone numbers are next (phase 3).
 
 ## Knowledge
 
@@ -197,6 +202,8 @@ Browser speakers ◀─(16–24 kHz PCM over WebSocket)┘
 | `src/agent/` | Outcome guard and notes on returning callers |
 | `src/knowledge/` | Knowledge folder loading and search |
 | `src/identity/` | Phone numbers as caller ids, and members per number |
+| `src/messaging/` | Text conversations, and the WhatsApp, Twilio and messages API webhooks |
+| `src/config/prompt-text.ts` | The prompt for text channels, with formatting per channel |
 | `src/store/` | Saved conversations (embedded Postgres or `DATABASE_URL`) |
 | `business/` | The business: `business.yaml`, `mcp.yaml`, `knowledge/` |
 | `examples/demo-calendar/` | A demo calendar MCP server for trying bookings |
@@ -231,7 +238,7 @@ Tests use fake providers and need no keys. See [CONTRIBUTING.md](CONTRIBUTING.md
 
 1. **Voice spike**: a natural browser call, with latency measured for each stage (done)
 2. **Agent core**: MCP tools with a policy engine, outcome guard, knowledge, and saved conversations in Postgres (done)
-3. First real call: phone provider, WhatsApp, transfer, missed-call follow-up, inbox
+3. Channels: WhatsApp, SMS and chat (done); next, real phone numbers, transfer to a person, missed-call follow-up and an inbox
 4. Open-source 0.1, then a hosted version
 
 ## Contributing

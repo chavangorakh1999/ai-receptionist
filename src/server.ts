@@ -19,6 +19,8 @@ import { callerFor } from "./identity/phone.js";
 import { identifyCallerTool } from "./identity/tool.js";
 import type { CallContext } from "./mcp/host.js";
 import { ConversationStore } from "./store/index.js";
+import { enabledChannels, registerMessagingRoutes } from "./messaging/http.js";
+import { MessagingService } from "./messaging/service.js";
 import { VoiceSession, type ClientMessage } from "./voice/session.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -78,7 +80,6 @@ const store =
   process.env.STORE === "none"
     ? undefined
     : await ConversationStore.open({ databaseUrl: process.env.DATABASE_URL, dataDir: process.env.DATA_DIR ?? join(root, "data", "pglite") });
-app.addHook("onClose", async () => store?.close());
 
 const defaultCountryCode = process.env.DEFAULT_COUNTRY_CODE ?? "91";
 const localOnly = ["127.0.0.1", "localhost", "::1"].includes(host);
@@ -178,6 +179,34 @@ app.get("/voice", { websocket: true }, (socket, req) => {
   });
 });
 
+// Text channels: WhatsApp, SMS and the messages API, each switched on by its keys in .env.
+let lastGoodConfig = initialConfig;
+const messaging = new MessagingService({
+  config: () => {
+    try {
+      lastGoodConfig = loadBusinessConfig(configPath);
+    } catch (err) {
+      app.log.warn({ err }, "business.yaml is invalid; using the last good version");
+    }
+    return lastGoodConfig;
+  },
+  llm: initialProviders.llm,
+  log: app.log,
+  store,
+  mcpHost,
+  localTools,
+  knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
+  defaultCountryCode,
+});
+await registerMessagingRoutes(app, messaging, { env: process.env, log: app.log });
+const sweeper = setInterval(() => void messaging.sweep(), 60000);
+app.addHook("onClose", async () => {
+  clearInterval(sweeper);
+  await messaging.close(); // saves open conversations, so the store closes after it
+  await store?.close();
+});
+const channels = enabledChannels(process.env);
+
 await app.listen({ host, port });
 console.log(
   `\n  Receptionist for ${initialConfig.business.name} is ready.\n` +
@@ -186,5 +215,17 @@ console.log(
     `  Providers: ${initialProviders.stt.id}, ${initialProviders.llm.id}, ${initialProviders.tts.id}\n` +
     `  Knowledge: ${knowledge ? `${knowledge.sources.length} file(s), ${knowledge.chunks.length} parts, ${knowledgeInline ? "included in the prompt" : "searched per turn"}` : "none (no knowledge folder)"}\n` +
     `  Calls saved to: ${store ? (store.kind === "postgres" ? "Postgres (DATABASE_URL)" : "embedded Postgres in data/ (npm run calls to list)") : "nowhere (STORE=none)"}\n` +
+    `  Messages: ${channels.length ? channels.join(", ") : "off (see docs/integrations.md)"}\n` +
     `  Tools: ${mcpHost ? mcpHost.tools.map((t) => `${t.name} (${t.rule.policy})`).join(", ") || "none connected" : "none (no mcp.yaml)"}\n`,
 );
+
+// Ctrl+C or a platform stop: finish saving conversations, close tools and the database, then exit.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    const force = setTimeout(() => process.exit(1), 10000);
+    void app.close().finally(() => {
+      clearTimeout(force);
+      process.exit(0);
+    });
+  });
+}
