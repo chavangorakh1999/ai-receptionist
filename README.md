@@ -5,7 +5,7 @@
 
 An open-source, self-hosted AI receptionist for any business. It answers in a natural voice and in the caller's language, uses your business's own systems through MCP tools, and saves every conversation. You bring your own API keys, so there's no per-minute markup and your callers' data stays on your servers.
 
-> **Status: early (pre-0.1).** Phone calls (through Twilio), WhatsApp voice calls, browser test calls, WhatsApp, SMS and chat messages work today; a staff inbox comes next ([roadmap](#roadmap)). Expect breaking changes.
+> **Status: early (pre-0.1).** Phone calls (through Twilio), WhatsApp voice calls, browser test calls, WhatsApp, SMS and chat messages, and a staff inbox work today ([roadmap](#roadmap)). Expect breaking changes.
 
 ## Features
 
@@ -16,6 +16,7 @@ An open-source, self-hosted AI receptionist for any business. It answers in a na
 - **Does real work, safely:** your calendar, CRM or ordering system as MCP tools, behind a policy engine. Bookings and other changes are read back and run only after the caller says yes, and the agent can't claim something was done unless a tool did it.
 - **Answers from your documents:** price lists, menus, policies and FAQs in a knowledge folder.
 - **Knows returning callers:** callers are identified by phone number across calls and messages, with several people per number, and the agent gets notes from earlier conversations.
+- **Staff inbox:** every conversation live in one page at `/inbox`; the agent flags the ones that need a person, and staff can take over a WhatsApp, SMS or chat conversation, reply and hand it back.
 - **Every call saved:** in an embedded Postgres by default, or your own via `DATABASE_URL`.
 - **Pluggable providers:** AWS Transcribe, Bedrock and Polly by default; Deepgram, any OpenAI-compatible LLM, ElevenLabs and OpenAI TTS also supported; mock providers to try it with no keys.
 
@@ -147,6 +148,16 @@ lists recent calls, and `npm run calls -- <id>` (the first characters of the id 
 
 Set `DATABASE_URL=postgres://…` to use your own Postgres server instead (the tables are created on start), or `STORE=none` to save nothing.
 
+## Staff inbox
+
+Set `INBOX_PASSWORD` in `.env` (a long one: it guards every conversation) and open `/inbox`. Staff sign in with the password and their name.
+
+- **Every conversation, live:** calls and messages from all channels, latest first, with a live call's transcript updating as it goes. Filter by **Needs a person**, **Open** or **All**.
+- **The agent asks for a person** with its `ask_staff` tool: when the customer asks for one, has a complaint, or needs something it can't do. The conversation is flagged with the reason, and the agent tells the customer someone will reply (or call back, on a call).
+- **Take over:** on WhatsApp, SMS and chat, staff can take over and reply; the message goes out on the customer's channel, and the agent stays quiet until they **hand it back**, then carries on knowing what was said. Calls can't be answered from the inbox: call the customer back, or transfer live calls with `phone.transfer_to`.
+
+Replies need a way to send on each channel: the WhatsApp Cloud API keys (or Twilio with `TWILIO_WHATSAPP_NUMBER`), Twilio with `TWILIO_PHONE_NUMBER` for SMS, and `MESSAGES_WEBHOOK_URL` for your own chat. See [docs/integrations.md](docs/integrations.md#staff-inbox).
+
 ## Callers and simultaneous calls
 
 Any number of calls can run at once, and each is its own conversation: its own history, its own tool confirmations and limits, its own cached tool results and its own saved record. One caller can never confirm, see or hear anything from another caller's call.
@@ -206,6 +217,7 @@ Browser speakers ◀─(16–24 kHz PCM over WebSocket)┘
 | `src/telephony/` | Phone calls: Twilio media stream bridge, μ-law audio, transfer and missed-call follow-up; WhatsApp calls over WebRTC with Opus audio |
 | `src/config/prompt-text.ts` | The prompt for text channels, with formatting per channel |
 | `src/store/` | Saved conversations (embedded Postgres or `DATABASE_URL`) |
+| `src/inbox/` | Staff inbox: sign-in, live list, take over and reply, the `ask_staff` tool (page in `public/inbox.html`) |
 | `business/` | The business: `business.yaml`, `mcp.yaml`, `knowledge/` |
 | `examples/demo-calendar/` | A demo calendar MCP server for trying bookings |
 | `public/` | Test-call page: mic capture worklet, gapless playback, transcript, latency table |
@@ -214,7 +226,7 @@ Provider endpoints, model names and parameters change. Each plug-in links to the
 
 ## Deploying
 
-Run it on anything that keeps one Node.js process running and supports WebSockets: a VM (EC2, Lightsail), or a platform such as Railway, Render or Fly.io. Serverless platforms that cut connections after a few minutes and don't keep files (Vercel, for example) aren't a good fit. Put it behind HTTPS (browsers only allow the microphone over HTTPS), set `HOST=0.0.0.0`, and set `DATABASE_URL` if the disk isn't persistent. The test page has no login yet, so don't leave it open to the internet; see [SECURITY.md](SECURITY.md).
+Run it on anything that keeps one Node.js process running and supports WebSockets: a VM (EC2, Lightsail), or a platform such as Railway, Render or Fly.io. Serverless platforms that cut connections after a few minutes and don't keep files (Vercel, for example) aren't a good fit. Put it behind HTTPS (browsers only allow the microphone over HTTPS), set `HOST=0.0.0.0`, and set `DATABASE_URL` if the disk isn't persistent. The test call page has no login yet, so don't leave it open to the internet (the staff inbox has its own password); see [SECURITY.md](SECURITY.md).
 
 ## Responsible use
 
@@ -239,7 +251,7 @@ Tests use fake providers and need no keys. See [CONTRIBUTING.md](CONTRIBUTING.md
 
 1. **Voice spike**: a natural browser call, with latency measured for each stage (done)
 2. **Agent core**: MCP tools with a policy engine, outcome guard, knowledge, and saved conversations in Postgres (done)
-3. Channels: phone calls with transfer and missed-call follow-up, WhatsApp voice calls, WhatsApp, SMS and chat (done); next, a staff inbox
+3. **Channels**: phone calls with transfer and missed-call follow-up, WhatsApp voice calls, WhatsApp, SMS and chat, and a staff inbox (done)
 4. Open-source 0.1, then a hosted version
 
 ## Contributing

@@ -163,6 +163,26 @@ WEBRTC_PORT_RANGE=40000-40100     # UDP ports for call audio; open these in the 
 
 **Missed calls.** If the caller hangs up before saying anything, `phone.missed_call.message` is sent to them as a WhatsApp message (their call opened WhatsApp's customer service window, so no template is needed). Transfers to a person aren't available on WhatsApp calls yet.
 
+## Staff inbox
+
+The inbox at `/inbox` shows every conversation, live, and lets staff take over text conversations. Turn it on with a password:
+
+```bash
+INBOX_PASSWORD=   # long and random: it guards every customer conversation
+```
+
+Staff replies go out on the customer's channel, so each channel needs a way to send:
+
+| Channel | Needs |
+|---|---|
+| WhatsApp | The WhatsApp Cloud API keys above, or `TWILIO_ACCOUNT_SID` and `TWILIO_WHATSAPP_NUMBER` (your Twilio WhatsApp sender, e.g. `+14155238886`) |
+| SMS | `TWILIO_ACCOUNT_SID` and `TWILIO_PHONE_NUMBER` (the number customers text) |
+| Your own chat | `MESSAGES_WEBHOOK_URL`: the server POSTs `{ "to": "<sender id>", "text": "...", "from": "staff" }` there, with `Authorization: Bearer <MESSAGES_API_KEY>` |
+
+WhatsApp only lets the business write within 24 hours of the customer's last message, so reply while the conversation is fresh. A conversation a person has taken over stays open for 24 hours without messages (others close after `messages.session_minutes`); replying to one that already closed continues with the same customer in a new conversation.
+
+The inbox is behind your server's HTTPS address like everything else. Sign-in sets an HttpOnly cookie that lasts 14 days; changing `INBOX_PASSWORD` signs everyone out. Ten wrong passwords from one address lock it out for ten minutes.
+
 ## Running more than one server
 
 Open text conversations and pending confirmations are kept in the server's memory, and each sender's messages are handled one at a time there. Run one server process per business for now, or route each sender to the same instance.

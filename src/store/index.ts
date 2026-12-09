@@ -65,7 +65,15 @@ const SCHEMA = [
     unique (workspace_id, caller_id, name_key)
   )`,
   `alter table conversations add column if not exists member_id text references members(id) on delete set null`,
+  // The staff inbox: latest activity, and whether a person is wanted ("requested") or has taken over ("staff").
+  `alter table conversations add column if not exists updated_at timestamptz`,
+  `alter table conversations add column if not exists handoff text`,
+  `alter table conversations add column if not exists handoff_reason text`,
+  `create index if not exists conversations_updated on conversations (workspace_id, updated_at desc)`,
 ];
+
+export type Handoff = "requested" | "staff";
+export type InboxView = "needs_person" | "open" | "all";
 
 export interface Member {
   id: string;
@@ -105,6 +113,12 @@ export interface ConversationSummary {
   language?: string;
   messages: number;
   firstCallerMessage?: string;
+  /** Latest activity (a message saved, started, ended). */
+  updatedAt?: Date;
+  handoff?: Handoff;
+  handoffReason?: string;
+  /** The latest thing said, for the inbox list. */
+  lastMessage?: { role: "user" | "assistant"; content: string };
 }
 
 export interface ConversationDetail extends ConversationSummary {
@@ -117,6 +131,8 @@ export interface ConversationDetail extends ConversationSummary {
  * tool calls and results, and how it ended. Saved after every turn, so a crash loses at most one.
  */
 export class ConversationStore {
+  private readonly listeners = new Set<(id: string) => void>();
+
   private constructor(
     private readonly sql: Sql,
     readonly kind: "embedded" | "postgres",
@@ -172,10 +188,27 @@ export class ConversationStore {
 
   async start(c: ConversationStart): Promise<void> {
     await this.sql.query(
-      `insert into conversations (id, workspace_id, caller_id, channel, business, started_at, providers)
-       values ($1, $2, $3, $4, $5, $6, $7) on conflict (id) do nothing`,
+      `insert into conversations (id, workspace_id, caller_id, channel, business, started_at, providers, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $6) on conflict (id) do nothing`,
       [c.id, c.workspaceId ?? "default", c.callerId ?? null, c.channel, c.business, c.startedAt.toISOString(), JSON.stringify(c.providers)],
     );
+    this.changed(c.id);
+  }
+
+  /** Called with a conversation's id whenever it changes (for the inbox's live view). Returns an unsubscribe. */
+  subscribe(listener: (id: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private changed(id: string): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(id);
+      } catch {
+        // a listener's failure is its own
+      }
+    }
   }
 
   /**
@@ -199,16 +232,49 @@ export class ConversationStore {
           [id, seq, e.tool, JSON.stringify(e.args), e.status, e.write, e.result?.slice(0, 4000) ?? null, new Date(e.at).toISOString()],
         );
       }
-      if (language) await tx.query("update conversations set language = $2 where id = $1", [id, language]);
+      await tx.query("update conversations set updated_at = $2, language = coalesce($3, language) where id = $1", [id, new Date().toISOString(), language ?? null]);
     });
+    this.changed(id);
   }
 
   async end(id: string, reason: string, endedAt = new Date()): Promise<void> {
-    await this.sql.query("update conversations set ended_at = $2, end_reason = $3 where id = $1 and ended_at is null", [
+    await this.sql.query("update conversations set ended_at = $2, end_reason = $3, updated_at = $2 where id = $1 and ended_at is null", [
       id,
       endedAt.toISOString(),
       reason,
     ]);
+    this.changed(id);
+  }
+
+  /** Marks that a person is wanted ("requested"), has taken over ("staff"), or neither (undefined). */
+  async setHandoff(id: string, handoff: Handoff | undefined, reason?: string): Promise<void> {
+    await this.sql.query(
+      "update conversations set handoff = $2, handoff_reason = case when $2::text is null then null else coalesce($3, handoff_reason) end, updated_at = $4 where id = $1",
+      [id, handoff ?? null, reason?.slice(0, 300) ?? null, new Date().toISOString()],
+    );
+    this.changed(id);
+  }
+
+  /**
+   * The staff inbox, latest activity first: conversations that want a person, those still open,
+   * or everything.
+   */
+  async inbox(options: { view?: InboxView; limit?: number; workspaceId?: string } = {}): Promise<ConversationSummary[]> {
+    const view = options.view ?? "all";
+    const where =
+      view === "needs_person" ? "and c.handoff is not null" : view === "open" ? "and (c.ended_at is null or c.handoff = 'staff')" : "";
+    const { rows } = await this.sql.query<Row>(
+      `select c.*, (select name from members where members.id = c.member_id) as member_name,
+         (select count(*) from messages m where m.conversation_id = c.id and m.role in ('user', 'assistant') and m.content <> '')::int as message_count,
+         (select content from messages m where m.conversation_id = c.id and m.role = 'user' order by seq limit 1) as first_caller_message,
+         (select json_build_object('role', role, 'content', content) from messages m
+            where m.conversation_id = c.id and m.role in ('user', 'assistant') and m.content <> '' order by seq desc limit 1) as last_message
+       from conversations c
+       where c.workspace_id = $2 ${where}
+       order by coalesce(c.updated_at, c.started_at) desc limit $1`,
+      [Math.min(Math.max(options.limit ?? 50, 1), 200), options.workspaceId ?? "default"],
+    );
+    return rows.map(toSummary);
   }
 
   /** Recent calls, newest first; only one caller's with `callerId`. */
@@ -398,6 +464,10 @@ interface Row {
   language: string | null;
   message_count: number;
   first_caller_message?: string | null;
+  updated_at?: string | Date | null;
+  handoff?: string | null;
+  handoff_reason?: string | null;
+  last_message?: { role: "user" | "assistant"; content: string } | string | null;
 }
 
 function toSummary(r: Row): ConversationSummary {
@@ -413,5 +483,9 @@ function toSummary(r: Row): ConversationSummary {
     language: r.language ?? undefined,
     messages: Number(r.message_count),
     firstCallerMessage: r.first_caller_message ?? undefined,
+    updatedAt: r.updated_at ? new Date(r.updated_at) : undefined,
+    handoff: r.handoff === "requested" || r.handoff === "staff" ? r.handoff : undefined,
+    handoffReason: r.handoff_reason ?? undefined,
+    lastMessage: r.last_message ? (typeof r.last_message === "string" ? JSON.parse(r.last_message) : r.last_message) : undefined,
   };
 }

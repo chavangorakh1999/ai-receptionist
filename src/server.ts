@@ -20,12 +20,15 @@ import { identifyCallerTool } from "./identity/tool.js";
 import type { CallContext } from "./mcp/host.js";
 import { ConversationStore } from "./store/index.js";
 import { enabledChannels, registerMessagingRoutes } from "./messaging/http.js";
-import { MessagingService } from "./messaging/service.js";
+import { InboxError, MessagingService } from "./messaging/service.js";
 import { VoiceSession, type ClientMessage, type Logger, type Transport } from "./voice/session.js";
 import type { LocalTool } from "./mcp/toolset.js";
 import { TwilioApi, WhatsAppApi } from "./telephony/providers-api.js";
 import { registerPhoneRoutes } from "./telephony/routes.js";
 import { WhatsAppCalls } from "./telephony/whatsapp-call.js";
+import { askStaffTool } from "./inbox/ask-staff.js";
+import { registerInboxRoutes } from "./inbox/routes.js";
+import type { TextChannel } from "./config/prompt-text.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const host = process.env.HOST ?? "127.0.0.1";
@@ -112,6 +115,7 @@ function createVoiceSession(options: { transport: Transport; context: CallContex
     ...localTools,
     ...(options.extraTools ?? []),
     ...(store && context.callerId ? [identifyCallerTool(store, { ...context, callerId: context.callerId })] : []),
+    ...(store ? [askStaffTool(store, context)] : []),
   ];
   return new VoiceSession({
     config,
@@ -228,6 +232,7 @@ const messaging = new MessagingService({
   localTools,
   knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
   defaultCountryCode,
+  deliver: staffDelivery(process.env),
 });
 // WhatsApp voice calls: free for the caller and the business when the customer calls. Same webhook as WhatsApp messages.
 const env = process.env;
@@ -259,6 +264,19 @@ app.addHook("onClose", async () => {
   await messaging.close(); // saves open conversations, so the store closes after it
   await store?.close();
 });
+// The staff inbox at /inbox, when INBOX_PASSWORD is set (and conversations are saved).
+const inboxPassword = process.env.INBOX_PASSWORD ?? "";
+if (inboxPassword && inboxPassword.length < 12) app.log.warn("staff inbox is off: INBOX_PASSWORD must be at least 12 characters");
+const inboxOn = Boolean(store && inboxPassword.length >= 12);
+if (store && inboxOn) {
+  await registerInboxRoutes(app, {
+    store,
+    messaging,
+    password: inboxPassword,
+    log: app.log,
+    secureCookie: process.env.PUBLIC_URL?.startsWith("https://"),
+  });
+}
 const channels = enabledChannels(process.env);
 
 await app.listen({ host, port });
@@ -270,6 +288,7 @@ console.log(
     `  Knowledge: ${knowledge ? `${knowledge.sources.length} file(s), ${knowledge.chunks.length} parts, ${knowledgeInline ? "included in the prompt" : "searched per turn"}` : "none (no knowledge folder)"}\n` +
     `  Calls saved to: ${store ? (store.kind === "postgres" ? "Postgres (DATABASE_URL)" : "embedded Postgres in data/ (npm run calls to list)") : "nowhere (STORE=none)"}\n` +
     `  Messages: ${channels.length ? channels.join(", ") : "off (see docs/integrations.md)"}\n` +
+    `  Staff inbox: ${inboxOn ? `http://${host === "0.0.0.0" ? "localhost" : host}:${port}/inbox` : store ? "off (set INBOX_PASSWORD, 12+ characters)" : "off (needs saved conversations)"}\n` +
     `  Tools: ${mcpHost ? mcpHost.tools.map((t) => `${t.name} (${t.rule.policy})`).join(", ") || "none connected" : "none (no mcp.yaml)"}\n`,
 );
 
@@ -290,4 +309,33 @@ function parsePortRange(value: string | undefined): [number, number] | undefined
   if (!m) return undefined;
   const [lo, hi] = [Number(m[1]), Number(m[2])];
   return lo > 0 && hi >= lo && hi < 65536 ? [lo, hi] : undefined;
+}
+
+/**
+ * How staff replies from the inbox reach customers: WhatsApp through Meta's Cloud API (or Twilio),
+ * SMS through Twilio, chat through your MESSAGES_WEBHOOK_URL. A channel without one can't be replied on.
+ */
+function staffDelivery(env: NodeJS.ProcessEnv): ((channel: TextChannel, to: string, text: string) => Promise<void>) | undefined {
+  const cloud =
+    env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_ACCESS_TOKEN ? new WhatsAppApi(env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_ACCESS_TOKEN, env.WHATSAPP_API_VERSION) : undefined;
+  const twilio = env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN ? new TwilioApi(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN) : undefined;
+  if (!cloud && !twilio && !env.MESSAGES_WEBHOOK_URL) return undefined;
+  return async (channel, to, text) => {
+    if (channel === "whatsapp") {
+      if (cloud) return cloud.sendText(to.replace(/^\+/, ""), text);
+      if (twilio && env.TWILIO_WHATSAPP_NUMBER) return twilio.sendSms(`whatsapp:${to.startsWith("+") ? to : `+${to}`}`, `whatsapp:${env.TWILIO_WHATSAPP_NUMBER}`, text);
+      throw new InboxError("WhatsApp replies need the WhatsApp Cloud API keys, or TWILIO_ACCOUNT_SID and TWILIO_WHATSAPP_NUMBER.");
+    }
+    if (channel === "sms") {
+      if (twilio && env.TWILIO_PHONE_NUMBER) return twilio.sendSms(to, env.TWILIO_PHONE_NUMBER, text);
+      throw new InboxError("SMS replies need TWILIO_ACCOUNT_SID and TWILIO_PHONE_NUMBER.");
+    }
+    if (!env.MESSAGES_WEBHOOK_URL) throw new InboxError("Chat replies need MESSAGES_WEBHOOK_URL, where your chat receives staff messages.");
+    const res = await fetch(env.MESSAGES_WEBHOOK_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(env.MESSAGES_API_KEY ? { authorization: `Bearer ${env.MESSAGES_API_KEY}` } : {}) },
+      body: JSON.stringify({ to, text, from: "staff" }),
+    });
+    if (!res.ok) throw new Error(`MESSAGES_WEBHOOK_URL answered ${res.status}`);
+  };
 }

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Receptionist — staff inbox</title>
+  <style>
+    :root {
+      --bg: #f6f6f3; --panel: #ffffff; --ink: #1d1d1b; --quiet: #6b6b66; --line: #e3e2dc;
+      --accent: #2f6fd6; --good: #1f8a4c; --warn: #b7791f; --bad: #c0392b; --soft: #eef3fc; --flag: #fdf3e1;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --quiet: #9b9a94; --line: #34332f; --soft: #1e2a3d; --flag: #3a2f1a; }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; }
+    button { font: inherit; border-radius: 999px; border: 1px solid var(--line); padding: 8px 16px; cursor: pointer; background: var(--panel); color: var(--ink); }
+    button.primary { background: var(--accent); color: white; border-color: var(--accent); font-weight: 600; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    input, textarea { font: inherit; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+    .quiet { color: var(--quiet); }
+    .error { color: var(--bad); }
+
+    #login { max-width: 360px; margin: 12vh auto; display: grid; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
+    #login h1 { font-size: 18px; margin: 0; }
+
+    #app { display: none; height: 100%; grid-template-rows: auto 1fr; }
+    #app.on { display: grid; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    header h1 { font-size: 16px; margin: 0; }
+    .layout { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; min-height: 0; }
+    @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .layout.detail-open aside { display: none; } .layout:not(.detail-open) section { display: none; } }
+
+    aside { border-right: 1px solid var(--line); display: grid; grid-template-rows: auto 1fr; min-height: 0; }
+    .tabs { display: flex; gap: 6px; padding: 12px; border-bottom: 1px solid var(--line); }
+    .tabs button { padding: 6px 12px; font-size: 13px; }
+    .tabs button[aria-pressed="true"] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+    #list { overflow-y: auto; }
+    .item { display: grid; gap: 4px; padding: 12px 14px; border-bottom: 1px solid var(--line); cursor: pointer; background: none; border-radius: 0; border-left: 3px solid transparent; text-align: left; width: 100%; border-top: 0; border-right: 0; }
+    .item:hover { background: var(--soft); }
+    .item[aria-current="true"] { background: var(--soft); border-left-color: var(--accent); }
+    .item.flagged { border-left-color: var(--warn); }
+    .row { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+    .who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .time { color: var(--quiet); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .preview { color: var(--quiet); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--quiet); }
+    .badge.live { color: var(--good); border-color: var(--good); }
+    .badge.flag { color: var(--warn); border-color: var(--warn); background: var(--flag); }
+    .badge.staff { color: var(--accent); border-color: var(--accent); }
+    .empty { padding: 24px; color: var(--quiet); text-align: center; }
+
+    section { display: flex; flex-direction: column; min-height: 0; }
+    #transcript { flex: 1; min-height: 0; }
+    #placeholder { display: grid; place-items: center; color: var(--quiet); height: 100%; }
+    .dhead { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+    .dhead h2 { font-size: 16px; margin: 0; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    #flagbar { display: none; padding: 10px 20px; background: var(--flag); border-bottom: 1px solid var(--line); font-size: 13px; }
+    #flagbar.on { display: block; }
+    #transcript { overflow-y: auto; padding: 16px 20px; display: grid; gap: 10px; align-content: start; }
+    .msg { max-width: 75%; padding: 10px 14px; border-radius: 14px; line-height: 1.45; white-space: pre-wrap; word-wrap: break-word; }
+    .msg .by { display: block; font-size: 11px; color: var(--quiet); margin-bottom: 3px; }
+    .msg.user { justify-self: start; border: 1px solid var(--line); background: var(--panel); border-bottom-left-radius: 4px; }
+    .msg.assistant { justify-self: end; background: var(--soft); border-bottom-right-radius: 4px; }
+    .msg.staff { justify-self: end; background: var(--accent); color: white; border-bottom-right-radius: 4px; }
+    .msg.staff .by { color: rgba(255,255,255,0.8); }
+    .msg.system { justify-self: center; color: var(--quiet); font-size: 12px; padding: 4px 10px; }
+    details.tools { justify-self: stretch; font-size: 12px; color: var(--quiet); }
+    details.tools pre { white-space: pre-wrap; word-break: break-word; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+    #reply { display: flex; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--panel); }
+    #reply textarea { flex: 1; resize: none; min-height: 44px; max-height: 160px; }
+    #replynote { padding: 10px 20px; border-top: 1px solid var(--line); font-size: 13px; color: var(--quiet); background: var(--panel); }
+  </style>
+</head>
+<body>
+  <form id="login">
+    <h1>Staff inbox</h1>
+    <p class="quiet" style="margin:0">Sign in with the inbox password (INBOX_PASSWORD).</p>
+    <input id="name" placeholder="Your name" autocomplete="name" maxlength="40" required />
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" required />
+    <button class="primary" type="submit">Sign in</button>
+    <div id="loginError" class="error" role="alert"></div>
+  </form>
+
+  <div id="app">
+    <header>
+      <h1 id="title">Staff inbox</h1>
+      <div class="actions"><span id="me" class="quiet"></span><button id="logout" type="button">Sign out</button></div>
+    </header>
+    <div class="layout" id="layout">
+      <aside>
+        <div class="tabs" role="group" aria-label="Show">
+          <button type="button" data-view="needs_person">Needs a person</button>
+          <button type="button" data-view="open">Open</button>
+          <button type="button" data-view="all">All</button>
+        </div>
+        <div id="list" aria-live="polite"></div>
+      </aside>
+      <section id="detail">
+        <div id="placeholder">Pick a conversation.</div>
+      </section>
+    </div>
+  </div>
+
+  <template id="detailTemplate">
+    <div class="dhead">
+      <div>
+        <button type="button" class="back" hidden>←</button>
+        <h2 class="dwho"></h2>
+        <div class="dmeta quiet"></div>
+      </div>
+      <div class="actions">
+        <button type="button" class="takeover primary">Take over</button>
+        <button type="button" class="release">Hand back to the agent</button>
+        <button type="button" class="clear">Clear flag</button>
+      </div>
+    </div>
+    <div id="flagbar"></div>
+    <div id="transcript"></div>
+    <div class="bottom"></div>
+  </template>
+
+  <script src="inbox.js"></script>
+</body>
+</html>
