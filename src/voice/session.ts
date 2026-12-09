@@ -4,6 +4,7 @@ import { checkReply } from "../agent/guard.js";
 import { KnowledgeBase } from "../knowledge/index.js";
 import type { ToolGate } from "../mcp/gate.js";
 import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream, ToolCall } from "../sdk/types.js";
+import type { ConversationRecorder } from "../store/index.js";
 import { AsyncQueue, isAbortError, pcmDurationMs } from "./audio.js";
 import { CHECK_MARKER, EndCallFilter, MarkerFilter } from "./end-call.js";
 import { detectLanguage, localized, type Localized } from "./language.js";
@@ -126,6 +127,8 @@ export interface VoiceSessionOptions {
   tools?: ToolGate;
   /** The knowledge folder. `inline`: small enough to go into the prompt whole; otherwise searched per turn. */
   knowledge?: { base: KnowledgeBase; inline: boolean };
+  /** Saves the conversation after every turn and when it ends. */
+  recorder?: ConversationRecorder;
 }
 
 export class VoiceSession {
@@ -137,6 +140,7 @@ export class VoiceSession {
   private readonly maxCallMs: number;
   private readonly tools?: ToolGate;
   private readonly knowledge?: { base: KnowledgeBase; inline: boolean };
+  private readonly recorder?: ConversationRecorder;
   private readonly systemPrompt: string;
 
   private state: SessionState = "connecting";
@@ -176,6 +180,7 @@ export class VoiceSession {
     this.maxCallMs = options.maxCallMs ?? this.config.voice.max_call_seconds * 1000;
     this.tools = options.tools?.hasTools ? options.tools : undefined;
     this.knowledge = options.knowledge;
+    this.recorder = options.recorder;
     this.systemPrompt = buildVoiceSystemPrompt(this.config, new Date(), {
       hasTools: Boolean(this.tools),
       knowledge: this.knowledge?.inline ? KnowledgeBase.format(this.knowledge.base.chunks) : undefined,
@@ -395,6 +400,8 @@ export class VoiceSession {
     for (const t of this.awaitingClear.values()) clearTimeout(t.clearTimer);
     this.setState("ended");
     this.log.info({ reason, turns: this.history.length }, "call ended");
+    this.persist();
+    void this.recorder?.end(reason);
     try {
       await this.stt?.close();
     } catch (err) {
@@ -850,6 +857,7 @@ export class VoiceSession {
     this.transport.sendJson({ type: "assistant_interrupted", turnId: turn.id, spokenText: spoken });
     this.log.info({ turnId: turn.id, heardMs: Math.round(heardMs), spoken }, "agent interrupted");
     if (!turn.serverDone) this.emitMetrics(turn);
+    else this.persist();
   }
 
   // ------------------------------------------------------------------ silence
@@ -899,6 +907,12 @@ export class VoiceSession {
     };
     this.transport.sendJson({ type: "metrics", metrics });
     this.log.info({ metrics }, "turn metrics");
+    this.persist();
+  }
+
+  /** Save what has been said so far (after every turn, after a barge-in and at the end). */
+  private persist(): void {
+    this.recorder?.save(this.history, this.tools?.executions ?? [], this.callerLanguage);
   }
 }
 

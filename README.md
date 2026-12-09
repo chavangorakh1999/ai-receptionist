@@ -108,6 +108,18 @@ Also enforced: arguments are checked against the tool's schema, limits per call 
 
 To use your own system, replace the `calendar` server in `mcp.yaml` with yours: `stdio` for a local command, or `http` with a `url` (and `auth: bearer_env:VAR` for a token in `.env`). Then list the tools you want, with a policy, a clear `alias` and `description`, and a `confirm` sentence per language for anything that changes data. `npm run doctor` shows what is connected and exposed. Delete `mcp.yaml` to run without tools (the agent then takes messages).
 
+## Saved calls
+
+Every call is saved after each turn: what was actually said (cut where the caller interrupted), every tool call and its result, the caller's language and how the call ended. It runs on an embedded Postgres in `data/`, so there is nothing to install.
+
+```bash
+npm run calls
+```
+
+lists recent calls, and `npm run calls -- <id>` (the first characters of the id are enough) prints one transcript with its tool calls.
+
+Set `DATABASE_URL=postgres://…` to use your own Postgres server instead (the tables are created on start), or `STORE=none` to save nothing.
+
 ## Tuning
 
 | Symptom | Try |
@@ -159,6 +171,6 @@ npm run typecheck
 ## Roadmap
 
 1. **Voice spike**: a natural browser call, with latency measured for each stage (done)
-2. **Agent core** (in progress): MCP tools with a policy engine, outcome guard and knowledge (done); next, saving conversations in Postgres
+2. **Agent core**: MCP tools with a policy engine, outcome guard, knowledge, and saved conversations in Postgres (done)
 3. First real call: phone provider, WhatsApp, transfer, missed-call follow-up, inbox
 4. Open-source 0.1, then a hosted version

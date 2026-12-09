@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
@@ -12,6 +13,7 @@ import { ToolGate } from "./mcp/gate.js";
 import { McpHost } from "./mcp/host.js";
 import { ToolSet } from "./mcp/toolset.js";
 import { ConfigError, createProviders } from "./plugins/registry.js";
+import { ConversationStore } from "./store/index.js";
 import { VoiceSession, type ClientMessage } from "./voice/session.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -66,6 +68,14 @@ const knowledgeInline = Boolean(knowledge && knowledge.size <= knowledgeInlineCh
 const localTools = knowledge && !knowledgeInline ? [searchKnowledgeTool(knowledge)] : [];
 const hasTools = Boolean(mcpHost?.tools.length) || localTools.length > 0;
 
+// Every call is saved: embedded Postgres in ./data by default, a Postgres server with DATABASE_URL,
+// nothing with STORE=none.
+const store =
+  process.env.STORE === "none"
+    ? undefined
+    : await ConversationStore.open({ databaseUrl: process.env.DATABASE_URL, dataDir: process.env.DATA_DIR ?? join(root, "data", "pglite") });
+app.addHook("onClose", async () => store?.close());
+
 app.get("/health", async () => ({ ok: true, mcp: mcpHost?.servers.map((s) => ({ name: s.name, connected: s.connected, tools: s.tools })) }));
 
 app.get("/voice", { websocket: true }, (socket, req) => {
@@ -84,6 +94,16 @@ app.get("/voice", { websocket: true }, (socket, req) => {
     logger: log,
     tools: hasTools ? new ToolGate(new ToolSet(mcpHost, localTools)) : undefined,
     knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
+    recorder: store?.recorder(
+      {
+        id: randomUUID(),
+        channel: "web",
+        business: config.business.name,
+        startedAt: new Date(),
+        providers: { stt: initialProviders.stt.id, llm: initialProviders.llm.id, tts: initialProviders.tts.id },
+      },
+      (err) => log.warn({ err }, "could not save the conversation"),
+    ),
     transport: {
       sendJson: (msg) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(msg)),
       sendAudio: (chunk) => socket.readyState === socket.OPEN && socket.send(chunk, { binary: true }),
@@ -119,5 +139,6 @@ console.log(
     `  Open http://${host === "0.0.0.0" ? "localhost" : host}:${port} and click "Start call".\n` +
     `  Providers: ${initialProviders.stt.id}, ${initialProviders.llm.id}, ${initialProviders.tts.id}\n` +
     `  Knowledge: ${knowledge ? `${knowledge.sources.length} file(s), ${knowledge.chunks.length} parts, ${knowledgeInline ? "included in the prompt" : "searched per turn"}` : "none (no knowledge folder)"}\n` +
+    `  Calls saved to: ${store ? (store.kind === "postgres" ? "Postgres (DATABASE_URL)" : "embedded Postgres in data/ (npm run calls to list)") : "nowhere (STORE=none)"}\n` +
     `  Tools: ${mcpHost ? mcpHost.tools.map((t) => `${t.name} (${t.rule.policy})`).join(", ") || "none connected" : "none (no mcp.yaml)"}\n`,
 );

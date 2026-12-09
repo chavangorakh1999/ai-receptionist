@@ -6,6 +6,7 @@ import { loadMcpConfig } from "./mcp/config.js";
 import { McpHost } from "./mcp/host.js";
 import { awsRegion, choices, createProviders } from "./plugins/registry.js";
 import { AwsTranscribeSTT } from "./plugins/stt-aws-transcribe.js";
+import { ConversationStore } from "./store/index.js";
 
 /** Checks config and keys, then makes one cheap request to each provider. */
 const ok = (msg: string) => console.log(`  ✔ ${msg}`);
@@ -219,6 +220,18 @@ await check("MCP tools", async () => {
     return `${host.tools.length} tool(s) ready: ${host.tools.map((t) => `${t.name} (${t.rule.policy})`).join(", ")}`;
   } finally {
     await host.close();
+  }
+});
+
+await check("saved calls", async () => {
+  if (env.STORE === "none") return "STORE=none, so calls are not saved";
+  // Opening the store also creates the tables if they are missing.
+  const store = await ConversationStore.open({ databaseUrl: env.DATABASE_URL, dataDir: env.DATA_DIR ?? resolve("data/pglite") });
+  try {
+    const recent = await store.list(1000);
+    return `${store.kind === "postgres" ? "Postgres server (DATABASE_URL)" : "embedded Postgres in data/"}, ${recent.length} call(s) saved`;
+  } finally {
+    await store.close();
   }
 });
 
