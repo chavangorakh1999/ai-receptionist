@@ -13,7 +13,8 @@ import { ToolSet } from "../mcp/toolset.js";
 import type { McpHost } from "../mcp/host.js";
 import type { ChatMessage, LLMProvider, ToolCall } from "../sdk/types.js";
 import type { Logger } from "../voice/session.js";
-import type { ConversationRecorder, ConversationStore } from "../store/index.js";
+import type { ConversationRecorder, ConversationStore, Handoff } from "../store/index.js";
+import { askStaffTool } from "../inbox/ask-staff.js";
 import { CHECK_MARKER, END_CALL_MARKER } from "../voice/end-call.js";
 import { detectLanguage, localized } from "../voice/language.js";
 
@@ -45,11 +46,21 @@ export interface MessagingOptions {
   now?: () => number;
   /** Per sender: at most this many messages per 10 minutes (default 30); extra ones are ignored. */
   rateLimit?: number;
+  /** Sends a staff member's reply on the conversation's channel (from the staff inbox). */
+  deliver?: (channel: TextChannel, to: string, text: string) => Promise<void>;
 }
+
+/** How long a conversation a person has taken over stays open without messages (WhatsApp's reply window). */
+const STAFF_SESSION_MS = 24 * 3600 * 1000;
 
 interface Conversation {
   id: string;
   channel: TextChannel;
+  /** The sender as the channel gave it: where staff replies go. */
+  from: string;
+  /** A person is wanted, or has taken over (then the agent stays quiet). */
+  handoff?: Handoff;
+  staff?: string;
   context: CallContext;
   history: ChatMessage[];
   gate?: ToolGate;
@@ -95,14 +106,114 @@ export class MessagingService {
       this.options.log.warn({ caller: callerId }, "message ignored: rate limit");
       return undefined;
     }
+    return this.withLock(callerId, () => this.reply(message, text));
+  }
+
+  private async withLock<T>(callerId: string, fn: () => Promise<T>): Promise<T> {
     const previous = this.locks.get(callerId) ?? Promise.resolve();
-    const run = previous.catch(() => undefined).then(() => this.reply(message, text));
+    const run = previous.catch(() => undefined).then(fn);
     this.locks.set(callerId, run);
     try {
       return await run;
     } finally {
       if (this.locks.get(callerId) === run) this.locks.delete(callerId);
     }
+  }
+
+  // ---------------------------------------------------------------- staff inbox
+
+  /** What the inbox can do with a conversation right now. */
+  status(conversationId: string): { open: boolean; handoff?: Handoff; staff?: string; canReply: boolean } {
+    const c = this.byId(conversationId);
+    return { open: Boolean(c), handoff: c?.handoff, staff: c?.staff, canReply: Boolean(this.options.deliver) };
+  }
+
+  /** A person takes over: the agent stops answering this sender until they hand it back. */
+  async takeOver(conversationId: string, staff: string): Promise<{ conversationId: string }> {
+    const target = await this.target(conversationId);
+    return this.withLock(target.callerId, async () => {
+      const c = await this.reopen(target);
+      this.markStaff(c, staff);
+      return { conversationId: c.id };
+    });
+  }
+
+  /** Sends a staff member's message to the customer on the conversation's channel (taking over if needed). */
+  async staffReply(conversationId: string, text: string, staff: string): Promise<{ conversationId: string }> {
+    const body = text.trim().slice(0, MAX_TEXT);
+    if (!body) throw new InboxError("The message is empty.");
+    const deliver = this.options.deliver;
+    if (!deliver) throw new InboxError("Replies can't be sent from here: no channel is set up to send messages.");
+    const target = await this.target(conversationId);
+    return this.withLock(target.callerId, async () => {
+      const c = await this.reopen(target);
+      if (c.handoff !== "staff" || c.staff !== staff) this.markStaff(c, staff);
+      await deliver(c.channel, c.from, body); // not recorded unless it was sent
+      c.history.push({ role: "assistant", content: body, name: `staff:${staff}` });
+      c.lastAt = this.now();
+      c.recorder?.save(c.history, c.gate?.executions ?? [], c.language);
+      this.options.log.info({ conversation: c.id, staff }, "staff reply sent");
+      return { conversationId: c.id };
+    });
+  }
+
+  /** Hands the conversation back to the agent (or clears a request for a person nobody took). */
+  async release(conversationId: string, staff: string): Promise<void> {
+    const c = this.byId(conversationId);
+    if (!c) {
+      await this.options.store?.setHandoff(conversationId, undefined);
+      return;
+    }
+    await this.withLock(c.context.callerId!, async () => {
+      if (c.handoff === "staff") {
+        c.history.push({
+          role: "system",
+          content: `${staff} from the team has handed the conversation back to you. The messages they sent are shown as yours above; carry on from there, without repeating them.`,
+        });
+      }
+      c.handoff = undefined;
+      c.staff = undefined;
+      c.lastAt = this.now();
+      c.recorder?.save(c.history, c.gate?.executions ?? [], c.language);
+      await this.options.store?.setHandoff(c.id, undefined);
+    });
+  }
+
+  private markStaff(c: Conversation, staff: string): void {
+    c.handoff = "staff";
+    c.staff = staff;
+    c.lastAt = this.now();
+    c.history.push({ role: "system", content: `${staff} from the team took over this conversation here and replied to the customer directly; their messages are shown as yours.` });
+    c.recorder?.save(c.history, c.gate?.executions ?? [], c.language);
+    void this.options.store?.setHandoff(c.id, "staff").catch((err: unknown) => this.options.log.warn({ err }, "could not save the handoff"));
+    this.options.log.info({ conversation: c.id, staff }, "staff took over");
+  }
+
+  private byId(conversationId: string): Conversation | undefined {
+    for (const c of this.open.values()) if (c.id === conversationId) return c;
+    return undefined;
+  }
+
+  /** The conversation's sender, from memory or the saved record. */
+  private async target(conversationId: string): Promise<{ id: string; callerId: string; channel: TextChannel; from: string }> {
+    const open = this.byId(conversationId);
+    if (open) return { id: open.id, callerId: open.context.callerId!, channel: open.channel, from: open.from };
+    const saved = await this.options.store?.get(conversationId, { exact: true });
+    if (!saved) throw new InboxError("No such conversation.", 404);
+    const channel = saved.channel;
+    if (channel !== "whatsapp" && channel !== "sms" && channel !== "chat") throw new InboxError("Calls can't be answered from the inbox; call the customer back instead.");
+    if (!saved.callerId) throw new InboxError("This conversation has no sender to reply to.");
+    const from = saved.callerId.startsWith("phone:")
+      ? channel === "whatsapp"
+        ? saved.callerId.slice(7) // WhatsApp ids are the digits without "+"
+        : saved.callerId.slice(6)
+      : saved.callerId.slice(saved.callerId.indexOf(":") + 1);
+    return { id: saved.id, callerId: saved.callerId, channel, from };
+  }
+
+  /** The sender's open conversation (which may be newer than the one asked about), or a new one. */
+  private async reopen(target: { channel: TextChannel; from: string }): Promise<Conversation> {
+    return this.conversation({ channel: target.channel, from: target.from, text: "" }, this.options.config());
   }
 
   /** The reply for a message that isn't text (voice note, photo), in the sender's language if known. */
@@ -116,7 +227,7 @@ export class MessagingService {
   async sweep(): Promise<void> {
     const minutes = this.options.config().messages.session_minutes;
     for (const [callerId, c] of this.open) {
-      if (this.now() - c.lastAt > minutes * 60000) await this.finish(callerId, c, "inactive");
+      if (this.expired(c, minutes)) await this.finish(callerId, c, "inactive");
     }
   }
 
@@ -134,6 +245,10 @@ export class MessagingService {
     return true;
   }
 
+  private expired(c: Conversation, sessionMinutes: number): boolean {
+    return this.now() - c.lastAt > (c.handoff === "staff" ? STAFF_SESSION_MS : sessionMinutes * 60000);
+  }
+
   private async finish(callerId: string, c: Conversation, reason: string): Promise<void> {
     this.open.delete(callerId);
     await c.recorder?.end(reason);
@@ -143,13 +258,26 @@ export class MessagingService {
   private async conversation(message: IncomingMessage, config: BusinessConfig): Promise<Conversation> {
     const who = this.callerFor(message.channel, message.from);
     const existing = this.open.get(who.callerId);
-    if (existing && this.now() - existing.lastAt <= config.messages.session_minutes * 60000) return existing;
+    if (existing && !this.expired(existing, config.messages.session_minutes)) return existing;
     if (existing) await this.finish(who.callerId, existing, "inactive");
 
     const id = randomUUID();
     const context: CallContext & { callerId: string } = { conversationId: id, workspaceId: message.workspaceId ?? "default", channel: message.channel, ...who };
     const { store, mcpHost } = this.options;
-    const local = [...(this.options.localTools ?? []), ...(store ? [identifyCallerTool(store, context)] : [])];
+    let c!: Conversation;
+    const local = [
+      ...(this.options.localTools ?? []),
+      ...(store
+        ? [
+            identifyCallerTool(store, context),
+            askStaffTool(store, context, {
+              onFlag: () => {
+                if (!c.handoff) c.handoff = "requested";
+              },
+            }),
+          ]
+        : []),
+    ];
     const gate = mcpHost?.tools.length || local.length
       ? new ToolGate(new ToolSet(mcpHost, local), this.now, context, { minConfirmTtlSeconds: 900 })
       : undefined;
@@ -177,9 +305,10 @@ export class MessagingService {
         this.options.log.warn({ err }, "could not load the sender's earlier conversations");
       }
     }
-    const c: Conversation = {
+    c = {
       id,
       channel: message.channel,
+      from: message.from,
       context,
       history: [],
       gate,
@@ -194,9 +323,16 @@ export class MessagingService {
     return c;
   }
 
-  private async reply(message: IncomingMessage, text: string): Promise<MessageReply> {
+  private async reply(message: IncomingMessage, text: string): Promise<MessageReply | undefined> {
     const config = this.options.config();
     const c = await this.conversation(message, config);
+    if (c.handoff === "staff") {
+      // A person is handling it: record the message for them, and the agent stays quiet.
+      c.history.push({ role: "user", content: text });
+      c.lastAt = this.now();
+      c.recorder?.save(c.history, c.gate?.executions ?? [], c.language);
+      return undefined;
+    }
     const fallback = config.agent.languages[0] ?? "en";
     c.turn++;
     c.lastAt = this.now();
@@ -301,4 +437,14 @@ export class MessagingService {
 /** Voice-only markers never belong in a text reply. */
 function clean(text: string): string {
   return text.split(END_CALL_MARKER).join("").split(CHECK_MARKER).join("").trim();
+}
+
+/** A staff action that can't be done, with the reason to show them. */
+export class InboxError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode = 409,
+  ) {
+    super(message);
+  }
 }

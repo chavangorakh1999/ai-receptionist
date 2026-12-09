@@ -5,6 +5,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ## Unreleased
 
 ### Added
+- Staff inbox at `/inbox` (password sign-in): every conversation live, an `ask_staff` tool that flags conversations needing a person, and take over / reply / hand back on WhatsApp, SMS and chat.
 - WhatsApp voice calls (Cloud API Calling): customer-started calls are answered over WebRTC with Opus audio, free on WhatsApp's side, with a WhatsApp message after missed calls. Runs alongside Twilio phone calls.
 - Browser voice calls with streaming speech-to-text, LLM and text-to-speech; barge-in, end-of-turn detection, silence handling and per-turn latency metrics.
 - Providers: AWS Transcribe, Bedrock and Polly (default); Deepgram, OpenAI-compatible LLMs, ElevenLabs and OpenAI TTS; mock providers for working without keys.

@@ -240,9 +240,14 @@ await check("message channels", async () => {
   if (env.TWILIO_AUTH_TOKEN && !env.TWILIO_ACCOUNT_SID && (phone.transfer_to || phone.missed_call?.via === "sms")) {
     throw new Error("phone.transfer_to and SMS missed-call follow-ups need TWILIO_ACCOUNT_SID");
   }
+  if (env.INBOX_PASSWORD && env.INBOX_PASSWORD.length < 12) {
+    throw new Error("INBOX_PASSWORD is too short: use at least 12 characters, it guards every customer conversation");
+  }
+  if (env.INBOX_PASSWORD && env.STORE === "none") throw new Error("The staff inbox needs saved conversations: remove STORE=none");
   if (env.WEBRTC_PORT_RANGE && !/^\d+\s*-\s*\d+$/.test(env.WEBRTC_PORT_RANGE.trim())) {
     throw new Error(`WEBRTC_PORT_RANGE should look like 40000-40100, not "${env.WEBRTC_PORT_RANGE}"`);
   }
+  if (env.INBOX_PASSWORD) on.push("staff inbox (/inbox)");
   return on.length ? on.join(", ") : "none (optional; see docs/integrations.md)";
 });
 
