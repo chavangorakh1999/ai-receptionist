@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { Logger } from "../voice/session.js";
+import { escapeXml, WhatsAppApi } from "../telephony/providers-api.js";
 import type { MessagingService } from "./service.js";
 
 type Fetch = typeof fetch;
@@ -18,6 +19,7 @@ export function enabledChannels(env: NodeJS.ProcessEnv): string[] {
     env.MESSAGES_API_KEY ? "messages API (/api/messages)" : "",
     env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_APP_SECRET && env.WHATSAPP_VERIFY_TOKEN ? "WhatsApp Cloud API (/webhooks/whatsapp)" : "",
     env.TWILIO_AUTH_TOKEN && env.PUBLIC_URL ? "Twilio SMS and WhatsApp (/webhooks/twilio)" : "",
+    env.TWILIO_AUTH_TOKEN && env.PUBLIC_URL ? "Twilio phone calls (/webhooks/twilio/voice)" : "",
   ].filter(Boolean);
 }
 
@@ -49,16 +51,9 @@ export async function registerMessagingRoutes(app: FastifyInstance, service: Mes
 
   // ------------------------------------------------------------ WhatsApp Cloud API (Meta)
   if (env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_APP_SECRET && env.WHATSAPP_VERIFY_TOKEN) {
-    const version = env.WHATSAPP_API_VERSION ?? "v23.0";
+    const api = new WhatsAppApi(env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_ACCESS_TOKEN, env.WHATSAPP_API_VERSION ?? "v23.0", doFetch);
     const seen = new Set<string>(); // Meta retries deliveries: answer each message once
-    const send = async (to: string, text: string) => {
-      const res = await doFetch(`https://graph.facebook.com/${version}/${env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN}`, "content-type": "application/json" },
-        body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to, type: "text", text: { body: text.slice(0, 4096) } }),
-      });
-      if (!res.ok) log.error({ status: res.status, body: (await res.text()).slice(0, 500) }, "WhatsApp send failed");
-    };
+    const send = (to: string, text: string) => api.sendText(to, text).catch((err: unknown) => log.error({ err }, "WhatsApp send failed"));
 
     await app.register(async (scope) => {
       // The signature covers the exact bytes Meta sent, so keep the raw body.
@@ -151,9 +146,6 @@ function safeEqual(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-function escapeXml(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-}
 
 interface WhatsAppWebhook {
   entry?: Array<{

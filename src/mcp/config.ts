@@ -31,6 +31,8 @@ const ToolRule = z.object({
   write: z.boolean().optional(),
   /** Runs without the caller hearing "let me check" (bookkeeping, not a lookup). */
   quiet: z.boolean().optional(),
+  /** Housekeeping (e.g. noting the caller's name), not something the agent does for the caller. */
+  bookkeeping: z.boolean().optional(),
 });
 export type ToolRule = z.infer<typeof ToolRule>;
 

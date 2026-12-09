@@ -532,6 +532,13 @@ export class VoiceSession {
 
   // ------------------------------------------------------------------ turns
 
+  /** Says a fixed line, in the caller's language, as a turn of its own (e.g. when a transfer fails). */
+  say(text: Localized<string>): void {
+    if (this.closed) return;
+    if (this.isAgentActive()) this.interrupt("system line");
+    void this.runTurn({ kind: "reply", fixedText: this.line(text) });
+  }
+
   private async runTurn(input: {
     kind: TurnMetrics["kind"];
     userText?: string;

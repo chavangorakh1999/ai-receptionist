@@ -10,6 +10,7 @@ export function identifyCallerTool(store: ConversationStore, context: CallContex
   return {
     name: "identify_caller",
     quiet: true,
+    bookkeeping: true,
     description:
       "Record who you are speaking with, as soon as the caller tells you their name (several people, such as a family, can share one phone number). Call it again if it turns out to be someone else. Not for the name of someone they are booking for.",
     inputSchema: {

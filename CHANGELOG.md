@@ -18,3 +18,4 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Text channels: WhatsApp Cloud API, Twilio SMS and WhatsApp, and a messages API for your own chat or app, sharing tools, knowledge, the outcome guard and saved conversations with calls.
 - Replies formatted per channel, and per-channel business instructions (`channels:` in `business.yaml`).
 - Clean shutdown on Ctrl+C or SIGTERM, saving open conversations.
+- Phone calls on a real number through Twilio Media Streams, with the caller's number as a verified identity, transfer to a person (`phone.transfer_to`) and a message after missed calls (`phone.missed_call`, by SMS or WhatsApp template).
