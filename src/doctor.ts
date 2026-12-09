@@ -236,6 +236,10 @@ await check("message channels", async () => {
     if (missing.length && missing.length < keys.length) throw new Error(`${name} is half set up: missing ${missing.join(", ")}`);
   }
   const on = enabledChannels(env);
+  const phone = loadBusinessConfig(paths.config).phone;
+  if (env.TWILIO_AUTH_TOKEN && !env.TWILIO_ACCOUNT_SID && (phone.transfer_to || phone.missed_call?.via === "sms")) {
+    throw new Error("phone.transfer_to and SMS missed-call follow-ups need TWILIO_ACCOUNT_SID");
+  }
   return on.length ? on.join(", ") : "none (optional; see docs/integrations.md)";
 });
 

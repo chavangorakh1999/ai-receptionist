@@ -47,6 +47,35 @@ const BusinessSchema = z.object({
   channels: z
     .object({ voice: z.string().optional(), whatsapp: z.string().optional(), sms: z.string().optional(), chat: z.string().optional() })
     .default({}),
+  /** Real phone calls. */
+  phone: z
+    .object({
+      /** A person's number to hand calls to. Enables the transfer_call tool on phone calls. */
+      transfer_to: z.string().optional(),
+      /** Said if the transfer can't be made. */
+      transfer_failed_reply: localizedText.default({
+        en: "Sorry, I couldn't connect you just now. I'll make sure someone calls you back soon.",
+        hi: "माफ़ कीजिए, अभी कनेक्ट नहीं हो पाया। कोई आपको जल्दी ही वापस कॉल करेगा।",
+      }),
+      /**
+       * A message sent after a call where the caller hung up without saying anything (a missed
+       * call). By SMS through Twilio, or by WhatsApp with an approved template.
+       */
+      missed_call: z
+        .object({
+          via: z.enum(["sms", "whatsapp"]).default("sms"),
+          message: localizedText.optional(),
+          /** WhatsApp only allows business-started messages from approved templates. */
+          whatsapp_template: z.object({ name: z.string(), language: z.string().default("en") }).optional(),
+        })
+        .optional(),
+    })
+    .default({
+      transfer_failed_reply: {
+        en: "Sorry, I couldn't connect you just now. I'll make sure someone calls you back soon.",
+        hi: "माफ़ कीजिए, अभी कनेक्ट नहीं हो पाया। कोई आपको जल्दी ही वापस कॉल करेगा।",
+      },
+    }),
   /** Text conversations (WhatsApp, SMS, chat). */
   messages: z
     .object({

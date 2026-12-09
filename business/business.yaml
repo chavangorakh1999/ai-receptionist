@@ -60,6 +60,20 @@ channels:
   voice: |
     - After a booking, remind them to bring any old X-rays or reports.
 
+# Real phone calls (see docs/integrations.md).
+phone:
+  # A person to hand calls to when the caller asks for one or your instructions say so.
+  # transfer_to: "+919800000000"
+  # A message after a call where the caller hung up without saying anything.
+  missed_call:
+    via: sms
+    message:
+      en: "Sorry we missed you at Sharma Dental Clinic! Reply here or call back any time, we're open 10 am to 8 pm."
+      hi: "माफ़ कीजिए, आपकी कॉल छूट गई। शर्मा डेंटल क्लिनिक में आपका स्वागत है, यहाँ जवाब दीजिए या सुबह 10 से रात 8 बजे के बीच कभी भी कॉल कीजिए।"
+    # For WhatsApp instead, use an approved template:
+    # via: whatsapp
+    # whatsapp_template: { name: missed_call_followup, language: en }
+
 # Short facts. Longer documents go in knowledge/.
 facts: |
   Doctors: Dr. Anjali Sharma (general and cosmetic dentistry), Dr. Rohan Kulkarni (orthodontics, Tuesdays and Fridays only).

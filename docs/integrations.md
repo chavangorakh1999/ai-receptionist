@@ -1,4 +1,4 @@
-# Connecting calls, WhatsApp and messages
+# Connecting phone calls, WhatsApp and messages
 
 One receptionist answers on every channel, with the same business folder, tools, knowledge and saved conversations. A phone number is the same contact everywhere: a WhatsApp chat sees the call before it, and the other way round (see [Callers](../README.md#callers-and-simultaneous-calls)).
 
@@ -8,7 +8,7 @@ One receptionist answers on every channel, with the same business folder, tools,
 | WhatsApp (Meta Cloud API) | Ready | [WhatsApp Cloud API](#whatsapp-cloud-api) |
 | WhatsApp or SMS through Twilio | Ready | [Twilio](#twilio-sms-and-whatsapp) |
 | Your website chat, app, or another provider | Ready | [Messages API](#messages-api) |
-| Phone calls (a real number) | Next (phase 3) | [Phone calls](#phone-calls) |
+| Phone calls through Twilio | Ready | [Phone calls](#phone-calls) |
 
 Each channel turns on when its settings are in `.env`; the start-up banner lists the ones that are on. Webhooks need the server reachable over HTTPS at a public address. For trying it on your laptop, a tunnel such as `cloudflared tunnel --url http://localhost:3000` or `ngrok http 3000` gives you one.
 
@@ -101,13 +101,40 @@ A phone number sent here is trusted as the sender's identity, so only call this 
 
 ## Phone calls
 
-Answering a real phone number is the next milestone (phase 3). The plan, so you can prepare:
+A real phone number answered by the receptionist, through Twilio. The call's audio streams to this server, into the same voice engine as the browser test page, so barge-in, thinking sounds, tools, languages and caller notes all work the same. The caller's number is their identity, verified by the phone network, and links to their WhatsApp and SMS conversations.
 
-- A telephony provider (Twilio, Plivo, Exotel or Vonage) streams the call's audio to this server over a WebSocket, into the same voice engine the browser test page uses, so barge-in, thinking sounds, tools and languages work the same.
-- The caller's number becomes their identity, verified by the phone network, and links to their WhatsApp and SMS conversations.
-- Transfer to a person, voicemail and missed-call follow-up by WhatsApp or SMS.
+1. In the [Twilio console](https://console.twilio.com/), buy a phone number with voice (check what's available for your country; some need address or business documents first).
+2. Add to `.env`:
 
-Until then, use the browser test page; type a number in **Call as phone number** to see how a call from that number would be handled.
+   ```bash
+   TWILIO_ACCOUNT_SID=         # Account Info > Account SID (for transfers and SMS follow-ups)
+   TWILIO_AUTH_TOKEN=          # Account Info > Auth Token
+   PUBLIC_URL=https://<your-server>   # exactly the address Twilio calls, no trailing slash
+   ```
+
+3. Restart. It should list `Twilio phone calls` under Messages.
+4. In the number's voice settings, set **A call comes in** to webhook `https://<your-server>/webhooks/twilio/voice`, method `POST`.
+5. Call the number.
+
+The webhook is checked against your auth token, and it answers with a media stream to `wss://<your-server>/twilio/media` carrying a token only this server can make, so nobody else can open a call as any number. Your server must accept WebSockets on the same address.
+
+**Transfer to a person.** Set `phone.transfer_to` in `business.yaml` to a staff number. The agent then gets a `transfer_call` tool: it uses it when the caller asks for a person, when your `instructions` say so ("transfer emergencies straight away"), or when it can't help. It says a short "connecting you now", then Twilio dials the number. If the transfer fails, it says `phone.transfer_failed_reply` and the call carries on.
+
+**Missed calls.** When someone calls and hangs up without saying anything, the receptionist can send them a message:
+
+```yaml
+phone:
+  missed_call:
+    via: sms
+    message:
+      en: "Sorry we missed you! Reply here or call back any time."
+```
+
+SMS goes from the number they called (it needs SMS enabled). WhatsApp only allows messages the business starts from an approved template, so for WhatsApp use `via: whatsapp` with `whatsapp_template: { name: ..., language: en }`, and set up the WhatsApp Cloud API keys. If they reply, the conversation continues on that channel with the call in its notes.
+
+**Sound quality and speed.** Phone audio is 8 kHz, so the voice sounds like a normal phone call. Host the server near your Twilio region and your speech and LLM providers to keep replies quick.
+
+Other telephony providers (Plivo, Exotel, Vonage) can be added the same way: a webhook that answers with a media stream, and a bridge in `src/telephony/`. Contributions welcome.
 
 ## Running more than one server
 

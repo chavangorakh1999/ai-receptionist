@@ -10,6 +10,8 @@ export interface LocalTool {
   run(args: Record<string, unknown>): Promise<ToolCallResult>;
   /** No "let me check" before it runs (e.g. noting the caller's name). */
   quiet?: boolean;
+  /** Housekeeping, not a capability: doesn't tell the agent it can act for the caller. */
+  bookkeeping?: boolean;
 }
 
 const DEFAULT_LIMITS = McpConfigSchema.parse({}).limits;
@@ -30,7 +32,7 @@ export class ToolSet implements ToolBackend {
       tool: t.name,
       description: t.description,
       inputSchema: t.inputSchema,
-      rule: { policy: "auto", ...(t.quiet ? { quiet: true } : {}) },
+      rule: { policy: "auto", ...(t.quiet ? { quiet: true } : {}), ...(t.bookkeeping ? { bookkeeping: true } : {}) },
       write: false,
     }));
   }

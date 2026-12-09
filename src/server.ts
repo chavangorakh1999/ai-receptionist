@@ -21,7 +21,10 @@ import type { CallContext } from "./mcp/host.js";
 import { ConversationStore } from "./store/index.js";
 import { enabledChannels, registerMessagingRoutes } from "./messaging/http.js";
 import { MessagingService } from "./messaging/service.js";
-import { VoiceSession, type ClientMessage } from "./voice/session.js";
+import { VoiceSession, type ClientMessage, type Logger, type Transport } from "./voice/session.js";
+import type { LocalTool } from "./mcp/toolset.js";
+import { TwilioApi, WhatsAppApi } from "./telephony/providers-api.js";
+import { registerPhoneRoutes } from "./telephony/routes.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const host = process.env.HOST ?? "127.0.0.1";
@@ -72,7 +75,6 @@ app.addHook("onClose", async () => mcpHost?.close());
 const knowledge = loadKnowledge(knowledgeDir);
 const knowledgeInline = Boolean(knowledge && knowledge.size <= knowledgeInlineChars);
 const localTools = knowledge && !knowledgeInline ? [searchKnowledgeTool(knowledge)] : [];
-const hasTools = Boolean(mcpHost?.tools.length) || localTools.length > 0;
 
 // Every call is saved: embedded Postgres in ./data by default, a Postgres server with DATABASE_URL,
 // nothing with STORE=none.
@@ -86,48 +88,39 @@ const localOnly = ["127.0.0.1", "localhost", "::1"].includes(host);
 
 app.get("/health", async () => ({ ok: true, mcp: mcpHost?.servers.map((s) => ({ name: s.name, connected: s.connected, tools: s.tools })) }));
 
-app.get("/voice", { websocket: true }, (socket, req) => {
-  // Reload the business config on each call so edits apply without a restart.
-  let config = initialConfig;
+/** Reload the business config on each call so edits apply without a restart. */
+function currentConfig(log: { warn(o: object, m?: string): void }) {
   try {
-    config = loadBusinessConfig(configPath);
+    return loadBusinessConfig(configPath);
   } catch (err) {
-    req.log.warn({ err }, "business.yaml is invalid; using the last good version");
+    log.warn({ err }, "business.yaml is invalid; using the last good version");
+    return initialConfig;
   }
-  // Each call is its own conversation: own id, history, tool gate (confirmations, limits, cache) and
-  // saved record. The caller id ties calls and messages from one number together (several people can
-  // share it: they are told apart with identify_caller). The test page calls with the browser's own id,
-  // or as a phone number typed on the page: trusted only while the server is reachable from this
-  // machine alone, since anyone could type any number.
-  const conversationId = randomUUID();
-  const query = req.query as { caller?: string; phone?: string };
-  const context: CallContext = {
-    conversationId,
-    workspaceId: "default",
-    channel: "web",
-    ...callerFor("web", { phone: query.phone, browserId: query.caller }, { defaultCountryCode, trustPhone: localOnly }),
-  };
-  const log = req.log.child({ conversation: conversationId, caller: context.callerId });
+}
 
-  const session = new VoiceSession({
+/**
+ * The voice session for one call, from the browser or a phone. Each call is its own conversation:
+ * own id, history, tool gate (confirmations, limits, cache) and saved record. The caller id ties
+ * calls and messages from one number together (several people can share it: they are told apart
+ * with identify_caller).
+ */
+function createVoiceSession(options: { transport: Transport; context: CallContext; extraTools?: LocalTool[]; log: Logger }): VoiceSession {
+  const { context, log } = options;
+  const config = currentConfig(log);
+  const local = [
+    ...localTools,
+    ...(options.extraTools ?? []),
+    ...(store && context.callerId ? [identifyCallerTool(store, { ...context, callerId: context.callerId })] : []),
+  ];
+  return new VoiceSession({
     config,
     providers: initialProviders,
     logger: log,
-    tools:
-      hasTools || (store && context.callerId)
-        ? new ToolGate(
-            new ToolSet(mcpHost, [
-              ...localTools,
-              ...(store && context.callerId ? [identifyCallerTool(store, { ...context, callerId: context.callerId })] : []),
-            ]),
-            Date.now,
-            context,
-          )
-        : undefined,
+    tools: mcpHost?.tools.length || local.length ? new ToolGate(new ToolSet(mcpHost, local), Date.now, context) : undefined,
     knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
     recorder: store?.recorder(
       {
-        id: conversationId,
+        id: context.conversationId,
         workspaceId: context.workspaceId,
         callerId: context.callerId,
         channel: context.channel,
@@ -144,12 +137,30 @@ app.get("/voice", { websocket: true }, (socket, req) => {
             recap: async () => {
               const [members, calls] = await Promise.all([
                 store.members(context.callerId!, context.workspaceId),
-                store.callerHistory(context.callerId!, { workspaceId: context.workspaceId, excludeId: conversationId, limit: 4 }),
+                store.callerHistory(context.callerId!, { workspaceId: context.workspaceId, excludeId: context.conversationId, limit: 4 }),
               ]);
               return callerNotes(members, calls, config.business.timezone);
             },
           }
         : undefined,
+    transport: options.transport,
+  });
+}
+
+app.get("/voice", { websocket: true }, (socket, req) => {
+  // The test page calls with the browser's own id, or as a phone number typed on the page: trusted
+  // only while the server is reachable from this machine alone, since anyone could type any number.
+  const query = req.query as { caller?: string; phone?: string };
+  const context: CallContext = {
+    conversationId: randomUUID(),
+    workspaceId: "default",
+    channel: "web",
+    ...callerFor("web", { phone: query.phone, browserId: query.caller }, { defaultCountryCode, trustPhone: localOnly }),
+  };
+  const log = req.log.child({ conversation: context.conversationId, caller: context.callerId });
+  const session = createVoiceSession({
+    context,
+    log,
     transport: {
       sendJson: (msg) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(msg)),
       sendAudio: (chunk) => socket.readyState === socket.OPEN && socket.send(chunk, { binary: true }),
@@ -177,6 +188,25 @@ app.get("/voice", { websocket: true }, (socket, req) => {
       socket.close(1011, "start failed");
     }
   });
+});
+
+// Real phone calls through Twilio: the number's voice webhook answers with a media stream to here.
+await registerPhoneRoutes(app, {
+  env: process.env,
+  log: app.log,
+  deps: (env) => ({
+    config: () => currentConfig(app.log),
+    log: app.log,
+    ttsSampleRate: initialProviders.tts.sampleRate,
+    authToken: env.TWILIO_AUTH_TOKEN!,
+    defaultCountryCode,
+    createSession: createVoiceSession,
+    twilio: env.TWILIO_ACCOUNT_SID ? new TwilioApi(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN!) : undefined,
+    whatsapp:
+      env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_ACCESS_TOKEN
+        ? new WhatsAppApi(env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_ACCESS_TOKEN, env.WHATSAPP_API_VERSION)
+        : undefined,
+  }),
 });
 
 // Text channels: WhatsApp, SMS and the messages API, each switched on by its keys in .env.

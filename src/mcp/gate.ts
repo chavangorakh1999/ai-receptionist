@@ -94,7 +94,7 @@ export class ToolGate {
 
   /** Tools that look things up or act for the caller, not just bookkeeping like identify_caller. */
   get hasBusinessTools(): boolean {
-    return this.backend.tools.some((t) => !t.rule.quiet);
+    return this.backend.tools.some((t) => !t.rule.bookkeeping);
   }
 
   get maxRounds(): number {
