@@ -18,6 +18,11 @@ describe("checkReply", () => {
     "जी, आपका अपॉइंटमेंट बुक हो गया है।",
     "मैंने आपकी बुकिंग कैंसल कर दी है।",
     "आपकी अपॉइंटमेंट पक्की हो गई।",
+    "Your order has been placed, it'll reach you in 40 minutes.",
+    "Great, your table is reserved for eight.",
+    "I've sent the invoice to your email.",
+    "Your refund has been processed and submitted.",
+    "आपका ऑर्डर प्लेस हो गया है।",
   ])("stops an unbacked claim: %s", (text) => {
     expect(checkReply(text, []).ok).toBe(false);
   });
@@ -29,6 +34,9 @@ describe("checkReply", () => {
     "To book, I'll need your phone number.",
     "क्या मैं बुक कर दूँ?",
     "बुक करने के लिए आपका नाम बताइए।",
+    "Our timings have been changed recently, we now open at nine.",
+    "Should I place the order?",
+    "Orders placed before six are delivered the same day.",
   ])("lets offers and questions through: %s", (text) => {
     expect(checkReply(text, []).ok).toBe(true);
   });
@@ -55,7 +63,7 @@ async function call(replies: string[], replyMode: "complete" | "stream" = "compl
   const transport = new RecordingTransport();
   const config = parseBusinessConfig({
     version: 1,
-    business: { name: "Test Clinic" },
+    business: { name: "Test Clinic", description: "A small test business that answers phone calls from customers." },
     agent: { name: "Priya", languages: ["en"], greeting: "Hello." },
     voice: { thinking_filler_ms: 0, reply_mode: replyMode, unverified_claim_reply: "I'll have the staff confirm that." },
   });

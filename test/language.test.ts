@@ -34,7 +34,7 @@ function setup(llm: FakeLLM, voice: Record<string, unknown> = {}) {
   const transport = new RecordingTransport();
   const config = parseBusinessConfig({
     version: 1,
-    business: { name: "Test Clinic" },
+    business: { name: "Test Clinic", description: "A small test business that answers phone calls from customers." },
     agent: {
       name: "Priya",
       gender: "female",

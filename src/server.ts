@@ -6,6 +6,7 @@ import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { loadBusinessConfig } from "./config/business.js";
+import { businessPaths } from "./config/paths.js";
 import { loadKnowledge } from "./knowledge/index.js";
 import { searchKnowledgeTool } from "./knowledge/tool.js";
 import { loadMcpConfig } from "./mcp/config.js";
@@ -23,9 +24,8 @@ import { VoiceSession, type ClientMessage } from "./voice/session.js";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const host = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? 3000);
-const configPath = resolve(process.env.BUSINESS_CONFIG ?? join(root, "business.yaml"));
-const mcpPath = resolve(process.env.MCP_CONFIG ?? join(root, "mcp.yaml"));
-const knowledgeDir = resolve(process.env.KNOWLEDGE_DIR ?? join(dirname(configPath), "knowledge"));
+const paths = businessPaths(root);
+const { config: configPath, mcp: mcpPath, knowledge: knowledgeDir } = paths;
 /** Knowledge up to this many characters goes into the prompt whole; more is searched. */
 const knowledgeInlineChars = Number(process.env.KNOWLEDGE_INLINE_CHARS ?? 12000);
 
@@ -182,6 +182,7 @@ await app.listen({ host, port });
 console.log(
   `\n  Receptionist for ${initialConfig.business.name} is ready.\n` +
     `  Open http://${host === "0.0.0.0" ? "localhost" : host}:${port} and click "Start call".\n` +
+    `  Business folder: ${paths.dir}\n` +
     `  Providers: ${initialProviders.stt.id}, ${initialProviders.llm.id}, ${initialProviders.tts.id}\n` +
     `  Knowledge: ${knowledge ? `${knowledge.sources.length} file(s), ${knowledge.chunks.length} parts, ${knowledgeInline ? "included in the prompt" : "searched per turn"}` : "none (no knowledge folder)"}\n` +
     `  Calls saved to: ${store ? (store.kind === "postgres" ? "Postgres (DATABASE_URL)" : "embedded Postgres in data/ (npm run calls to list)") : "nowhere (STORE=none)"}\n` +

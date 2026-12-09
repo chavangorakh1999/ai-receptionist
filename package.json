@@ -2,7 +2,7 @@
   "name": "receptionist",
   "version": "0.0.1",
   "private": true,
-  "description": "Open-source AI receptionist: phase 1 voice spike",
+  "description": "Open-source, self-hosted AI receptionist for any business",
   "type": "module",
   "engines": {
     "node": ">=20"

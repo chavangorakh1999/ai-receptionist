@@ -1,8 +1,8 @@
-# AI Receptionist: phase 1 voice spike
+# AI Receptionist
 
 An open-source, self-hosted AI receptionist. This first milestone is a **browser voice call**: you talk to the agent from a web page, and it answers with streaming speech-to-text, an LLM, and text-to-speech. AWS (Transcribe, Bedrock, Polly) is the default; Deepgram, OpenAI-compatible LLMs and ElevenLabs are also supported. It supports barge-in, end-of-turn detection, silence handling and latency measured for each turn.
 
-It has no phone numbers, tools or database yet. Those come in later phases.
+It works for any business: you describe yours in one folder, `business/`, and plug in its systems as MCP tools. It has no phone numbers yet; that comes in phase 3.
 
 ## Quick start
 
@@ -69,16 +69,24 @@ You can mix real and mock providers. For example, `STT_PROVIDER=mock` with a rea
 - **Languages:** speak Hindi or switch mid-call. The agent replies in your language, written in Devanagari for TTS.
 - **Provider failure:** use a wrong `LLM_API_KEY`. The agent apologises out loud instead of going silent, and hangs up politely after three failures in a row.
 - **Silence:** say nothing after a reply. It reprompts once, then says goodbye and hangs up.
-- **Grounding:** ask for a price that is not in `business.yaml`. It should say it is not sure and offer to take a message.
+- **Grounding:** ask for a price that is not in the business folder. It should say it is not sure and offer to take a message.
 - **Latency:** watch the table under the transcript. Aim for "Heard after" under about 1000 ms.
 
-## Customise the business
+## Your business
 
-Edit [`business.yaml`](business.yaml): the name, hours, greeting, languages, facts, and voice settings such as barge-in sensitivity and silence timeouts. Changes apply to the next call; no restart is needed.
+Everything the receptionist knows about the business is in one folder, [`business/`](business). To run it for your business, change what's in there; nothing in the code is specific to any trade. It ships with a sample dental clinic so you can try it straight away.
+
+| File | What goes in it |
+|---|---|
+| [`business.yaml`](business/business.yaml) | **`description`** (required): a few sentences on what you do, for whom, and what people call about. **`instructions`**: your playbook in plain words, the way you'd brief a new person at the front desk: how to handle each kind of caller, what to ask, what to offer, what never to do. This is what makes the agent an expert at *your* job, and it takes priority over the built-in style guidance. Also the name, hours, the agent's name and `role`, greeting, languages, short `facts`, and voice settings. |
+| [`mcp.yaml`](business/mcp.yaml) | The tools: what the agent can actually *do* (book, check stock, look up an order). No file means no tools, and the agent takes messages instead. See [Tools over MCP](#tools-over-mcp). |
+| [`knowledge/`](business/knowledge) | Longer documents it answers from: menus, price lists, policies, FAQs. See [Knowledge](#knowledge). |
+
+Changes to `business.yaml` apply to the next call; restart after changing tools or knowledge. `npm run doctor` checks all three.
 
 ## Knowledge
 
-Put the business's documents in [`knowledge/`](knowledge): Markdown or text files (FAQs, policies, aftercare) and CSV files (price lists, one row per item). PDF support comes later; paste the text into a `.md` file for now. Restart after changing it.
+Put the business's documents in [`business/knowledge/`](business/knowledge): Markdown or text files (FAQs, policies, aftercare) and CSV files (price lists, one row per item). PDF support comes later; paste the text into a `.md` file for now. Restart after changing it.
 
 - Up to about 12,000 characters (a few pages), everything goes into the prompt, so nothing can be missed.
 - Larger folders are searched on every turn and the best matches go with that turn; the model can also call `search_knowledge` with its own English query, so a Hindi question still finds English documents and synonyms ("kids" → "children") still work.
@@ -87,7 +95,7 @@ Change the cut-off with `KNOWLEDGE_INLINE_CHARS`, and the folder with `KNOWLEDGE
 
 ## Tools over MCP
 
-The receptionist uses your business's systems (calendar, CRM, booking software) through [MCP](https://modelcontextprotocol.io) servers listed in [`mcp.yaml`](mcp.yaml). Out of the box it starts a **demo clinic calendar** (`examples/demo-calendar`), so you can try booking straight away:
+The receptionist uses your business's systems (calendar, CRM, booking software) through [MCP](https://modelcontextprotocol.io) servers listed in [`business/mcp.yaml`](business/mcp.yaml). What the agent can do is decided by these tools: it reads each tool's description to know when to use it and asks for what the tool needs. The sample starts a **demo calendar** (`examples/demo-calendar`), so you can try booking straight away:
 
 - "Do you have anything tomorrow evening?" → she says "let me check", looks it up and offers times.
 - "Book a cleaning at 4 for Rahul, my number is 98765 43210" → she reads the details back ("So that's a cleaning on Friday, 11 December at 4 pm for Rahul… Shall I book it?") and books only after you say yes.
@@ -141,15 +149,15 @@ Every tool call tells your MCP server which conversation and caller it is for, i
 | Agent cuts you off mid-sentence | Raise `STT_ENDPOINTING_MS` (e.g. 800) |
 | Agent never notices you finished (Transcribe) | Lower `STT_VAD_THRESHOLD`; check the mic level bar moves when you speak |
 | Agent is slow to respond | Use a faster LLM; check the LLM first token column |
-| Agent stops for a cough or "hmm" | Raise `voice.barge_in_min_words` in `business.yaml` |
+| Agent stops for a cough or "hmm" | Raise `voice.barge_in_min_words` in `business/business.yaml` |
 | Agent interrupts itself | Use headphones; echo from speakers reaches the mic |
 | Voice sounds flat or robotic (ElevenLabs) | Lower `ELEVENLABS_STABILITY` (e.g. 0.3); try `ELEVENLABS_MODEL_ID=eleven_turbo_v2_5`; pick a conversational voice |
-| Too many "hmm"s, or none | Change `voice.thinking_filler_ms` in `business.yaml` (higher = fewer, 0 = off) or edit `voice.thinking_fillers` |
-| Calls run too long | Lower `voice.max_call_seconds` in `business.yaml` (default 300); the agent also hangs up by itself once the caller is done |
+| Too many "hmm"s, or none | Change `voice.thinking_filler_ms` in `business/business.yaml` (higher = fewer, 0 = off) or edit `voice.thinking_fillers` |
+| Calls run too long | Lower `voice.max_call_seconds` in `business/business.yaml` (default 300); the agent also hangs up by itself once the caller is done |
 | Agent hangs up too early or never | Check the transcript: it ends the call after a goodbye; adjust the "Ending the call" rules in `src/config/business.ts` |
-| Replies feel slow to start | Set `voice.reply_mode: stream` in `business.yaml` (speaks after the first sentence instead of the whole reply) |
+| Replies feel slow to start | Set `voice.reply_mode: stream` in `business/business.yaml` (speaks after the first sentence instead of the whole reply) |
 | Voice too fast or slow | `ELEVENLABS_SPEED` (default 0.92) or `POLLY_RATE` (default 92%) |
-| Hindi sounds translated or formal | Edit the per-language lines in `business.yaml`, and the Hindi rules under "# Language" in `src/config/business.ts` |
+| Hindi sounds translated or formal | Edit the per-language lines in `business/business.yaml`, and write the words your callers use into `instructions` |
 | Choppy audio | Check the TTS first audio column; try another voice or model |
 | `fetch failed` behind a corporate proxy | Run with `NODE_USE_ENV_PROXY=1` (Node 22.21 or newer) so Node uses `HTTPS_PROXY` |
 

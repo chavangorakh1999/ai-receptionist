@@ -40,7 +40,7 @@ async function setup(steps: Step[]) {
   const transport = new RecordingTransport();
   const config = parseBusinessConfig({
     version: 1,
-    business: { name: "Test Clinic", timezone: "Asia/Kolkata" },
+    business: { name: "Test Clinic", description: "A small test business that answers phone calls from customers.", timezone: "Asia/Kolkata" },
     agent: { name: "Priya", languages: ["en", "hi"], greeting: "Hello." },
     voice: { thinking_filler_ms: 0, checking_phrases: { en: ["Let me check."] } },
   });

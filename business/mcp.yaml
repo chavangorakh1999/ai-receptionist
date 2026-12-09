@@ -4,13 +4,13 @@
 #   confirm      the details are read back to the caller; it runs only after they say yes
 #   deny         never shown to the model (the default for any tool not listed)
 #
-# This file starts the demo clinic calendar in examples/demo-calendar, so booking works
+# This file starts the demo calendar in examples/demo-calendar, so booking works
 # out of the box. Replace it with your real calendar or CRM MCP server.
 servers:
   calendar:
     transport: stdio
     command: npx
-    args: [tsx, examples/demo-calendar/server.ts]
+    args: [tsx, ../examples/demo-calendar/server.ts]   # relative to this folder
     env:
       DEMO_TIMEZONE: Asia/Kolkata
     tools:

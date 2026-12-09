@@ -45,7 +45,7 @@ describe("SentenceChunker", () => {
 
 describe("business config", () => {
   it("rejects a config without a greeting, with a readable path", () => {
-    expect(() => parseBusinessConfig({ version: 1, business: { name: "X" }, agent: {} })).toThrow(/agent\.greeting/);
+    expect(() => parseBusinessConfig({ version: 1, business: { name: "X", description: "A small test business that answers phone calls from customers." }, agent: {} })).toThrow(/agent\.greeting/);
   });
 
   it("uses multilingual STT when several languages are configured", () => {
@@ -59,5 +59,33 @@ describe("business config", () => {
     expect(prompt).toContain("Mon-Sat: 10-8");
     expect(prompt).toContain("Never use lists, markdown");
     expect(prompt).toContain("Devanagari");
+  });
+});
+
+describe("the business folder", () => {
+  it("loads business/business.yaml and builds a prompt led by the business's own description and instructions", async () => {
+    const { loadBusinessConfig, buildVoiceSystemPrompt } = await import("../src/config/business.js");
+    const { businessPaths } = await import("../src/config/paths.js");
+    const paths = businessPaths(process.cwd(), {});
+    expect(paths.config).toMatch(/business[\\/]business\.yaml$/);
+    const config = loadBusinessConfig(paths.config);
+    const prompt = buildVoiceSystemPrompt(config);
+    expect(prompt.indexOf(`# About ${config.business.name}`)).toBeLessThan(prompt.indexOf("# How to speak"));
+    expect(prompt.indexOf(`# How ${config.business.name} wants you to work`)).toBeLessThan(prompt.indexOf("# How to speak"));
+  });
+
+  it("works for any kind of business, and requires a description", async () => {
+    const { parseBusinessConfig, buildVoiceSystemPrompt } = await import("../src/config/business.js");
+    const config = parseBusinessConfig({
+      version: 1,
+      business: { name: "Spice Route", description: "A North Indian restaurant in Bandra. People call to reserve tables, ask about the menu or order for delivery." },
+      agent: { name: "Arjun", role: "reservations host", greeting: "Spice Route, Arjun here!" },
+      instructions: "- Ask how many people and what time.\n- Mention the rooftop is open after 7 pm.",
+    });
+    const prompt = buildVoiceSystemPrompt(config, new Date(), { hasTools: false });
+    expect(prompt).toContain("You are Arjun, the reservations host for Spice Route.");
+    expect(prompt).toContain("Mention the rooftop is open after 7 pm.");
+    expect(prompt).not.toMatch(/clinic|doctor|dentist|patient|appointment/i);
+    expect(() => parseBusinessConfig({ version: 1, business: { name: "X" }, agent: { greeting: "Hi" } })).toThrow(/description/);
   });
 });

@@ -26,14 +26,14 @@ describe("knowledge loading", () => {
   });
 
   it("loads the example folder", () => {
-    const kb = loadKnowledge("knowledge")!;
+    const kb = loadKnowledge("business/knowledge")!;
     expect(kb.sources.sort()).toEqual(["faq.md", "price-list.csv"]);
     expect(loadKnowledge("does-not-exist")).toBeUndefined();
   });
 });
 
 describe("knowledge search", () => {
-  const kb = loadKnowledge("knowledge")!;
+  const kb = loadKnowledge("business/knowledge")!;
   it.each([
     ["How much is whitening?", "Teeth whitening"],
     ["what are your x-ray prices", "X-ray"],
@@ -65,7 +65,7 @@ describe("knowledge search", () => {
 });
 
 describe("knowledge in the prompt", () => {
-  const config = parseBusinessConfig({ version: 1, business: { name: "X" }, agent: { greeting: "Hi" } });
+  const config = parseBusinessConfig({ version: 1, business: { name: "X", description: "A small test business that answers phone calls from customers." }, agent: { greeting: "Hi" } });
   it("includes a small folder whole", () => {
     const prompt = buildVoiceSystemPrompt(config, new Date(), { knowledge: "[faq.md]\nParking in front." });
     expect(prompt).toContain("# Knowledge");
@@ -87,7 +87,7 @@ describe("knowledge in the prompt", () => {
     };
     const transport = new RecordingTransport();
     const session = new VoiceSession({
-      config: parseBusinessConfig({ version: 1, business: { name: "X" }, agent: { greeting: "Hi" }, voice: { thinking_filler_ms: 0 } }),
+      config: parseBusinessConfig({ version: 1, business: { name: "X", description: "A small test business that answers phone calls from customers." }, agent: { greeting: "Hi" }, voice: { thinking_filler_ms: 0 } }),
       providers: { stt: new FakeSTT(), llm, tts: new FakeTTS() },
       transport,
       logger: silentLogger,

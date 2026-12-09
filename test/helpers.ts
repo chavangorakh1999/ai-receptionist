@@ -19,7 +19,7 @@ export function testConfig(
 ): BusinessConfig {
   return parseBusinessConfig({
     version: 1,
-    business: { name: "Test Clinic", hours: { "Mon-Sat": "10-8" } },
+    business: { name: "Test Clinic", description: "A small test business that answers phone calls from customers.", hours: { "Mon-Sat": "10-8" } },
     agent: { name: "Priya", languages: ["en", "hi"], greeting: overrides.greeting ?? "Hello, Test Clinic, this is Priya." },
     facts: "Cleaning costs 1,200 rupees.",
     voice: {

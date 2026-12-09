@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { resolve } from "node:path";
 import { loadBusinessConfig, sttLanguage } from "./config/business.js";
+import { businessPaths } from "./config/paths.js";
 import { loadKnowledge } from "./knowledge/index.js";
 import { loadMcpConfig } from "./mcp/config.js";
 import { McpHost } from "./mcp/host.js";
@@ -34,10 +35,11 @@ async function check(name: string, fn: () => Promise<string>): Promise<void> {
 console.log("\nReceptionist doctor\n");
 const env = process.env;
 const chosen = choices(env);
+const paths = businessPaths(process.cwd(), env);
 
 await check("business.yaml", async () => {
-  const config = loadBusinessConfig(resolve(env.BUSINESS_CONFIG ?? "business.yaml"));
-  return `${config.business.name}, languages ${config.agent.languages.join("/")}, STT language "${sttLanguage(config)}"`;
+  const config = loadBusinessConfig(paths.config);
+  return `${config.business.name} from ${paths.dir}, languages ${config.agent.languages.join("/")}, STT language "${sttLanguage(config)}"`;
 });
 
 await check("providers", async () => {
@@ -194,14 +196,14 @@ async function suggestBedrockModels(region: string): Promise<string[]> {
 }
 
 await check("knowledge", async () => {
-  const dir = resolve(env.KNOWLEDGE_DIR ?? "knowledge");
+  const dir = paths.knowledge;
   const kb = loadKnowledge(dir);
   if (!kb) return `no documents in ${dir} (only the facts in business.yaml are used)`;
   const inline = kb.size <= Number(env.KNOWLEDGE_INLINE_CHARS ?? 12000);
   return `${kb.sources.length} file(s) (${kb.sources.join(", ")}), ${kb.chunks.length} parts, ${kb.size} characters: ${inline ? "included in the prompt whole" : "searched per turn and with search_knowledge"}`;
 });
 
-const mcpPath = resolve(env.MCP_CONFIG ?? "mcp.yaml");
+const mcpPath = paths.mcp;
 await check("MCP tools", async () => {
   const mcp = loadMcpConfig(mcpPath);
   if (!mcp) return "no mcp.yaml, so the agent has no tools (it takes messages instead)";

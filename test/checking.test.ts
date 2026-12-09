@@ -23,7 +23,7 @@ function setup(llm: LLMProvider, replyMode: "complete" | "stream" = "complete") 
   const transport = new RecordingTransport();
   const config = parseBusinessConfig({
     version: 1,
-    business: { name: "Test Clinic" },
+    business: { name: "Test Clinic", description: "A small test business that answers phone calls from customers." },
     agent: { name: "Priya", languages: ["en", "hi"], greeting: "Hello." },
     voice: {
       thinking_filler_ms: 0,
