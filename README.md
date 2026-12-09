@@ -1,12 +1,26 @@
 # AI Receptionist
 
-An open-source, self-hosted AI receptionist. This first milestone is a **browser voice call**: you talk to the agent from a web page, and it answers with streaming speech-to-text, an LLM, and text-to-speech. AWS (Transcribe, Bedrock, Polly) is the default; Deepgram, OpenAI-compatible LLMs and ElevenLabs are also supported. It supports barge-in, end-of-turn detection, silence handling and latency measured for each turn.
+[![CI](https://github.com/chavangorakh1999/ai-receptionist/actions/workflows/ci.yml/badge.svg)](https://github.com/chavangorakh1999/ai-receptionist/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-It works for any business: you describe yours in one folder, `business/`, and plug in its systems as MCP tools. It has no phone numbers yet; that comes in phase 3.
+An open-source, self-hosted AI receptionist for any business. It answers in a natural voice and in the caller's language, uses your business's own systems through MCP tools, and saves every conversation. You bring your own API keys, so there's no per-minute markup and your callers' data stays on your servers.
+
+> **Status: early (pre-0.1).** Calls run from a browser test page today; phone numbers and WhatsApp come next ([roadmap](#roadmap)). Expect breaking changes.
+
+## Features
+
+- **Natural voice calls:** streaming speech-to-text, LLM and text-to-speech, with barge-in, end-of-turn detection, thinking sounds, "let me check" before live lookups, silence handling and a call time limit. Latency is shown for every turn.
+- **Speaks like your callers:** replies in the language they're speaking (English, Hindi and more), in everyday speech rather than translation.
+- **Any business, one folder:** describe your business and write your own instructions in `business/`; nothing in the code is tied to one trade.
+- **Does real work, safely:** your calendar, CRM or ordering system as MCP tools, behind a policy engine. Bookings and other changes are read back and run only after the caller says yes, and the agent can't claim something was done unless a tool did it.
+- **Answers from your documents:** price lists, menus, policies and FAQs in a knowledge folder.
+- **Knows returning callers:** callers are identified by phone number across calls and messages, with several people per number, and the agent gets notes from earlier conversations.
+- **Every call saved:** in an embedded Postgres by default, or your own via `DATABASE_URL`.
+- **Pluggable providers:** AWS Transcribe, Bedrock and Polly by default; Deepgram, any OpenAI-compatible LLM, ElevenLabs and OpenAI TTS also supported; mock providers to try it with no keys.
 
 ## Quick start
 
-Requires Node.js 20 or newer.
+Requires Node.js 20 or newer (22 recommended). Clone the repository, then:
 
 ```bash
 npm install
@@ -179,16 +193,39 @@ Browser speakers ◀─(16–24 kHz PCM over WebSocket)┘
 | `src/sdk/types.ts` | Provider interfaces: `STTProvider`, `LLMProvider`, `TTSProvider` |
 | `src/plugins/` | AWS Transcribe, Bedrock and Polly; Deepgram, OpenAI-compatible LLM, ElevenLabs, OpenAI TTS; mocks |
 | `src/config/business.ts` | `business.yaml` schema and the voice system prompt |
+| `src/mcp/` | MCP host, the tool policy engine (`gate.ts`) and built-in tools |
+| `src/agent/` | Outcome guard and notes on returning callers |
+| `src/knowledge/` | Knowledge folder loading and search |
+| `src/identity/` | Phone numbers as caller ids, and members per number |
+| `src/store/` | Saved conversations (embedded Postgres or `DATABASE_URL`) |
+| `business/` | The business: `business.yaml`, `mcp.yaml`, `knowledge/` |
+| `examples/demo-calendar/` | A demo calendar MCP server for trying bookings |
 | `public/` | Test-call page: mic capture worklet, gapless playback, transcript, latency table |
 
 Provider endpoints, model names and parameters change. Each plug-in links to the docs to check.
 
+## Deploying
+
+Run it on anything that keeps one Node.js process running and supports WebSockets: a VM (EC2, Lightsail), or a platform such as Railway, Render or Fly.io. Serverless platforms that cut connections after a few minutes and don't keep files (Vercel, for example) aren't a good fit. Put it behind HTTPS (browsers only allow the microphone over HTTPS), set `HOST=0.0.0.0`, and set `DATABASE_URL` if the disk isn't persistent. The test page has no login yet, so don't leave it open to the internet; see [SECURITY.md](SECURITY.md).
+
+## Responsible use
+
+- **Tell callers they're talking to an AI.** `agent.disclose_ai` is on by default; check what the law requires where you operate.
+- **Conversations are personal data.** Transcripts and caller numbers are saved (`STORE=none` turns that off). Tell callers, keep only what you need, and follow your local privacy law (for example India's DPDP Act or the GDPR).
+- **It can make mistakes.** Keep a person reachable, keep anything risky behind `confirm` or `deny` in `mcp.yaml`, and don't use it for emergencies or medical, legal or financial advice. The sample business sends emergencies to a hospital.
+- Speech, LLM and voice providers process the audio and text under their own terms, and charge for it.
+
 ## Development
 
 ```bash
-npm test          # unit and session tests with fake providers
+npm test
+```
+
+```bash
 npm run typecheck
 ```
+
+Tests use fake providers and need no keys. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Roadmap
 
@@ -196,3 +233,11 @@ npm run typecheck
 2. **Agent core**: MCP tools with a policy engine, outcome guard, knowledge, and saved conversations in Postgres (done)
 3. First real call: phone provider, WhatsApp, transfer, missed-call follow-up, inbox
 4. Open-source 0.1, then a hosted version
+
+## Contributing
+
+Contributions are welcome: bug reports, fixes, provider plug-ins, languages and docs. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) © 2026 Gorakh Chavan. Provider names (AWS, Deepgram, ElevenLabs, OpenAI and others) are trademarks of their owners; this project isn't affiliated with them.

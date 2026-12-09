@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an idea or a new provider
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: Who is it for (a kind of business, its callers, people running it), and what can't they do today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered

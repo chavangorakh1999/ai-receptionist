@@ -3,6 +3,28 @@
   "version": "0.0.1",
   "private": true,
   "description": "Open-source, self-hosted AI receptionist for any business",
+  "license": "MIT",
+  "author": "Gorakh Chavan",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chavangorakh1999/ai-receptionist.git"
+  },
+  "homepage": "https://github.com/chavangorakh1999/ai-receptionist#readme",
+  "bugs": {
+    "url": "https://github.com/chavangorakh1999/ai-receptionist/issues"
+  },
+  "keywords": [
+    "ai",
+    "receptionist",
+    "voice-agent",
+    "speech-to-text",
+    "text-to-speech",
+    "llm",
+    "mcp",
+    "self-hosted",
+    "bedrock",
+    "elevenlabs"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20"

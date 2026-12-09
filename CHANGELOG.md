@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## Unreleased
+
+### Added
+- Browser voice calls with streaming speech-to-text, LLM and text-to-speech; barge-in, end-of-turn detection, silence handling and per-turn latency metrics.
+- Providers: AWS Transcribe, Bedrock and Polly (default); Deepgram, OpenAI-compatible LLMs, ElevenLabs and OpenAI TTS; mock providers for working without keys.
+- Natural speech: thinking sounds, "let me check" before live lookups, replies in the caller's language, call time limit and hang-up when the caller is done.
+- Tools over MCP behind a policy engine (`auto`, `auto_notify`, `confirm`, `deny`), with server-worded confirmations, limits and timeouts.
+- Outcome guard: the agent can't claim something was booked, ordered or cancelled unless a tool did it.
+- Knowledge folder (Markdown, text, CSV) included in the prompt or searched per turn.
+- Every conversation saved in Postgres (embedded by default, or `DATABASE_URL`); `npm run calls` to read them.
+- Callers identified by phone number across calls and messages, several people per number, and notes from earlier conversations.
+- One `business/` folder for any kind of business: description, instructions, tools and knowledge.
+- `npm run doctor` to check configuration and keys.

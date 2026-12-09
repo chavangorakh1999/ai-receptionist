@@ -1,0 +1,37 @@
+name: Bug report
+description: Something doesn't work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting! Please don't include API keys, phone numbers or real callers' conversations. Security problems go to SECURITY.md, not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. npm run mock
+        2. Start a call and say ...
+        3. ...
+  - type: input
+    id: providers
+    attributes:
+      label: Providers
+      description: The line printed at start-up, e.g. aws-transcribe, aws-bedrock, elevenlabs
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of npm run doctor
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: Node.js version and OS
+      placeholder: Node 22, macOS 15
