@@ -25,6 +25,7 @@ import { VoiceSession, type ClientMessage, type Logger, type Transport } from ".
 import type { LocalTool } from "./mcp/toolset.js";
 import { TwilioApi, WhatsAppApi } from "./telephony/providers-api.js";
 import { registerPhoneRoutes } from "./telephony/routes.js";
+import { WhatsAppCalls } from "./telephony/whatsapp-call.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const host = process.env.HOST ?? "127.0.0.1";
@@ -228,10 +229,33 @@ const messaging = new MessagingService({
   knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
   defaultCountryCode,
 });
-await registerMessagingRoutes(app, messaging, { env: process.env, log: app.log });
+// WhatsApp voice calls: free for the caller and the business when the customer calls. Same webhook as WhatsApp messages.
+const env = process.env;
+const whatsappCalls =
+  env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_APP_SECRET && env.WHATSAPP_VERIFY_TOKEN && env.WHATSAPP_CALLS !== "off"
+    ? (() => {
+        const api = new WhatsAppApi(env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_ACCESS_TOKEN, env.WHATSAPP_API_VERSION);
+        return new WhatsAppCalls({
+          config: () => currentConfig(app.log),
+          log: app.log,
+          ttsSampleRate: initialProviders.tts.sampleRate,
+          defaultCountryCode,
+          createSession: createVoiceSession,
+          callAction: (id, action, sdp) => api.callAction(id, action, sdp),
+          sendText: (to, text) => api.sendText(to, text),
+          sendTemplate: (to, name, language) => api.sendTemplate(to, name, language),
+          maxCalls: Number(env.WHATSAPP_MAX_CALLS ?? 10),
+          iceServers: env.WEBRTC_STUN_URL ? [{ urls: env.WEBRTC_STUN_URL }] : undefined,
+          portRange: parsePortRange(env.WEBRTC_PORT_RANGE),
+          publicIp: env.WEBRTC_PUBLIC_IP || undefined,
+        });
+      })()
+    : undefined;
+await registerMessagingRoutes(app, messaging, { env: process.env, log: app.log, onWhatsAppCall: whatsappCalls && ((event) => whatsappCalls.handle(event)) });
 const sweeper = setInterval(() => void messaging.sweep(), 60000);
 app.addHook("onClose", async () => {
   clearInterval(sweeper);
+  await whatsappCalls?.close();
   await messaging.close(); // saves open conversations, so the store closes after it
   await store?.close();
 });
@@ -258,4 +282,12 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       process.exit(0);
     });
   });
+}
+
+/** "40000-40100" → [40000, 40100]. */
+function parsePortRange(value: string | undefined): [number, number] | undefined {
+  const m = /^(\d+)\s*-\s*(\d+)$/.exec(value?.trim() ?? "");
+  if (!m) return undefined;
+  const [lo, hi] = [Number(m[1]), Number(m[2])];
+  return lo > 0 && hi >= lo && hi < 65536 ? [lo, hi] : undefined;
 }

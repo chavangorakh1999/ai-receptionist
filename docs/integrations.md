@@ -8,6 +8,7 @@ One receptionist answers on every channel, with the same business folder, tools,
 | WhatsApp (Meta Cloud API) | Ready | [WhatsApp Cloud API](#whatsapp-cloud-api) |
 | WhatsApp or SMS through Twilio | Ready | [Twilio](#twilio-sms-and-whatsapp) |
 | Your website chat, app, or another provider | Ready | [Messages API](#messages-api) |
+| WhatsApp voice calls (free when the customer calls) | Ready, untested on a live number | [WhatsApp calls](#whatsapp-calls) |
 | Phone calls through Twilio | Ready | [Phone calls](#phone-calls) |
 
 Each channel turns on when its settings are in `.env`; the start-up banner lists the ones that are on. Webhooks need the server reachable over HTTPS at a public address. For trying it on your laptop, a tunnel such as `cloudflared tunnel --url http://localhost:3000` or `ngrok http 3000` gives you one.
@@ -135,6 +136,32 @@ SMS goes from the number they called (it needs SMS enabled). WhatsApp only allow
 **Sound quality and speed.** Phone audio is 8 kHz, so the voice sounds like a normal phone call. Host the server near your Twilio region and your speech and LLM providers to keep replies quick.
 
 Other telephony providers (Plivo, Exotel, Vonage) can be added the same way: a webhook that answers with a media stream, and a bridge in `src/telephony/`. Contributions welcome.
+
+## WhatsApp calls
+
+Customers tap the call button in your WhatsApp chat and the receptionist answers by voice. Calls that customers start are free on WhatsApp's side (you pay only for calls the business makes, which this server doesn't do), so this is the cheapest way to take voice calls. It runs alongside Twilio phone calls: use either or both.
+
+The call's audio travels over WebRTC (Opus), straight between WhatsApp's media servers and this server, into the same voice engine as phone and browser calls. The caller's WhatsApp number is their verified identity, the same contact as their WhatsApp chats, SMS and phone calls.
+
+1. Set up the [WhatsApp Cloud API](#whatsapp-cloud-api) first. Calls arrive on the same webhook.
+2. Turn calling on for your business number. In WhatsApp Manager, open the number's **Call settings** and enable calling, or use the Graph API: `POST /<PHONE_NUMBER_ID>/settings` with `{"calling": {"status": "ENABLED"}}`. Check Meta's [Calling API docs](https://developers.facebook.com/documentation/business-messaging/whatsapp/calling) for the current requirements (some need a minimum messaging limit, and availability varies by country).
+3. In your app's **WhatsApp > Configuration**, subscribe the webhook to the **calls** field as well as **messages**.
+4. Make sure WhatsApp's media servers can reach this server over UDP (see below), restart, and the banner lists `WhatsApp voice calls`.
+5. Call your business number from WhatsApp.
+
+How a call is answered: WhatsApp sends a `connect` webhook with an SDP offer; the server answers with its own WebRTC peer, sends `pre_accept` (media connects while the phone still rings), then `accept` with the same answer, and the agent greets the caller. When either side hangs up, the call is saved like any other (`npm run calls`).
+
+**Network.** Unlike phone calls, the audio doesn't come over your HTTPS address but over UDP. On a server with a public IP and an open firewall this works as is. Behind NAT (Docker, most cloud VMs) set:
+
+```bash
+WEBRTC_PUBLIC_IP=203.0.113.10     # the server's public IP
+WEBRTC_PORT_RANGE=40000-40100     # UDP ports for call audio; open these in the firewall / publish them in Docker
+# WEBRTC_STUN_URL=stun:stun.l.google.com:19302   # or let a STUN server find the public address
+# WHATSAPP_MAX_CALLS=10           # calls answered at once; more are declined
+# WHATSAPP_CALLS=off              # keep WhatsApp messages but don't answer calls
+```
+
+**Missed calls.** If the caller hangs up before saying anything, `phone.missed_call.message` is sent to them as a WhatsApp message (their call opened WhatsApp's customer service window, so no template is needed). Transfers to a person aren't available on WhatsApp calls yet.
 
 ## Running more than one server
 

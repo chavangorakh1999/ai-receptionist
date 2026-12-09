@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { Logger } from "../voice/session.js";
 import { escapeXml, WhatsAppApi } from "../telephony/providers-api.js";
+import type { WhatsAppCallEvent } from "../telephony/whatsapp-call.js";
 import type { MessagingService } from "./service.js";
 
 type Fetch = typeof fetch;
@@ -9,6 +10,8 @@ type Fetch = typeof fetch;
 export interface MessagingRoutesOptions {
   env: NodeJS.ProcessEnv;
   log: Logger;
+  /** WhatsApp voice calls arrive on the same webhook (field "calls"). */
+  onWhatsAppCall?: (event: WhatsAppCallEvent) => void;
   /** For tests. */
   fetch?: Fetch;
 }
@@ -20,6 +23,9 @@ export function enabledChannels(env: NodeJS.ProcessEnv): string[] {
     env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_APP_SECRET && env.WHATSAPP_VERIFY_TOKEN ? "WhatsApp Cloud API (/webhooks/whatsapp)" : "",
     env.TWILIO_AUTH_TOKEN && env.PUBLIC_URL ? "Twilio SMS and WhatsApp (/webhooks/twilio)" : "",
     env.TWILIO_AUTH_TOKEN && env.PUBLIC_URL ? "Twilio phone calls (/webhooks/twilio/voice)" : "",
+    env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_APP_SECRET && env.WHATSAPP_VERIFY_TOKEN && env.WHATSAPP_CALLS !== "off"
+      ? "WhatsApp voice calls (/webhooks/whatsapp, field calls)"
+      : "",
   ].filter(Boolean);
 }
 
@@ -82,6 +88,7 @@ export async function registerMessagingRoutes(app: FastifyInstance, service: Mes
         }
         for (const entry of payload.entry ?? []) {
           for (const change of entry.changes ?? []) {
+            if (options.onWhatsAppCall) for (const call of change.value?.calls ?? []) options.onWhatsAppCall(call);
             for (const m of change.value?.messages ?? []) {
               if (!m.id || !m.from || seen.has(m.id)) continue;
               seen.add(m.id);
@@ -150,7 +157,7 @@ function safeEqual(a: string, b: string): boolean {
 interface WhatsAppWebhook {
   entry?: Array<{
     changes?: Array<{
-      value?: { messages?: Array<{ id?: string; from?: string; type?: string; text?: { body?: string } }> };
+      value?: { messages?: Array<{ id?: string; from?: string; type?: string; text?: { body?: string } }>; calls?: WhatsAppCallEvent[] };
     }>;
   }>;
 }
