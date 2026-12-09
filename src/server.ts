@@ -13,7 +13,9 @@ import { ToolGate } from "./mcp/gate.js";
 import { McpHost } from "./mcp/host.js";
 import { ToolSet } from "./mcp/toolset.js";
 import { ConfigError, createProviders } from "./plugins/registry.js";
-import { callerRecap } from "./agent/caller-context.js";
+import { callerNotes } from "./agent/caller-context.js";
+import { callerFor } from "./identity/phone.js";
+import { identifyCallerTool } from "./identity/tool.js";
 import type { CallContext } from "./mcp/host.js";
 import { ConversationStore } from "./store/index.js";
 import { VoiceSession, type ClientMessage } from "./voice/session.js";
@@ -78,6 +80,9 @@ const store =
     : await ConversationStore.open({ databaseUrl: process.env.DATABASE_URL, dataDir: process.env.DATA_DIR ?? join(root, "data", "pglite") });
 app.addHook("onClose", async () => store?.close());
 
+const defaultCountryCode = process.env.DEFAULT_COUNTRY_CODE ?? "91";
+const localOnly = ["127.0.0.1", "localhost", "::1"].includes(host);
+
 app.get("/health", async () => ({ ok: true, mcp: mcpHost?.servers.map((s) => ({ name: s.name, connected: s.connected, tools: s.tools })) }));
 
 app.get("/voice", { websocket: true }, (socket, req) => {
@@ -89,16 +94,17 @@ app.get("/voice", { websocket: true }, (socket, req) => {
     req.log.warn({ err }, "business.yaml is invalid; using the last good version");
   }
   // Each call is its own conversation: own id, history, tool gate (confirmations, limits, cache) and
-  // saved record. The caller id ties one person's calls together; on the web it is a random id the
-  // browser keeps, so it says nothing about who they are (callerVerified: false).
+  // saved record. The caller id ties calls and messages from one number together (several people can
+  // share it: they are told apart with identify_caller). The test page calls with the browser's own id,
+  // or as a phone number typed on the page: trusted only while the server is reachable from this
+  // machine alone, since anyone could type any number.
   const conversationId = randomUUID();
-  const browserId = (req.query as { caller?: string }).caller;
+  const query = req.query as { caller?: string; phone?: string };
   const context: CallContext = {
     conversationId,
     workspaceId: "default",
     channel: "web",
-    callerId: browserId && /^[A-Za-z0-9_-]{8,64}$/.test(browserId) ? `web:${browserId}` : undefined,
-    callerVerified: false,
+    ...callerFor("web", { phone: query.phone, browserId: query.caller }, { defaultCountryCode, trustPhone: localOnly }),
   };
   const log = req.log.child({ conversation: conversationId, caller: context.callerId });
 
@@ -106,7 +112,17 @@ app.get("/voice", { websocket: true }, (socket, req) => {
     config,
     providers: initialProviders,
     logger: log,
-    tools: hasTools ? new ToolGate(new ToolSet(mcpHost, localTools), Date.now, context) : undefined,
+    tools:
+      hasTools || (store && context.callerId)
+        ? new ToolGate(
+            new ToolSet(mcpHost, [
+              ...localTools,
+              ...(store && context.callerId ? [identifyCallerTool(store, { ...context, callerId: context.callerId })] : []),
+            ]),
+            Date.now,
+            context,
+          )
+        : undefined,
     knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
     recorder: store?.recorder(
       {
@@ -124,11 +140,13 @@ app.get("/voice", { websocket: true }, (socket, req) => {
       store && context.callerId
         ? {
             verified: context.callerVerified,
-            recap: async () =>
-              callerRecap(
-                await store.callerHistory(context.callerId!, { workspaceId: context.workspaceId, excludeId: conversationId }),
-                config.business.timezone,
-              ),
+            recap: async () => {
+              const [members, calls] = await Promise.all([
+                store.members(context.callerId!, context.workspaceId),
+                store.callerHistory(context.callerId!, { workspaceId: context.workspaceId, excludeId: conversationId, limit: 4 }),
+              ]);
+              return callerNotes(members, calls, config.business.timezone);
+            },
           }
         : undefined,
     transport: {

@@ -55,11 +55,27 @@ function callerId() {
   return id;
 }
 
+function showCaller() {
+  const phone = $("phone").value.trim();
+  $("caller").textContent = phone ? "" : `Caller ${callerId().slice(0, 8)}`;
+  $("new-caller").hidden = Boolean(phone);
+}
+$("phone").value = localStorage.getItem("receptionist.phone") ?? "";
+$("phone").addEventListener("input", () => {
+  localStorage.setItem("receptionist.phone", $("phone").value.trim());
+  showCaller();
+});
 $("new-caller").addEventListener("click", () => {
   localStorage.removeItem("receptionist.caller");
-  $("caller").textContent = `Caller ${callerId().slice(0, 8)}`;
+  showCaller();
 });
-$("caller").textContent = `Caller ${callerId().slice(0, 8)}`;
+showCaller();
+
+/** The phone number typed on the page if any (like a real call), else this browser's id. */
+function callerQuery() {
+  const phone = $("phone").value.trim();
+  return phone ? `phone=${encodeURIComponent(phone)}` : `caller=${encodeURIComponent(callerId())}`;
+}
 
 class Call {
   static async start() {
@@ -69,7 +85,7 @@ class Call {
     const ctx = new AudioContext({ latencyHint: "interactive" });
     await ctx.audioWorklet.addModule("/mic-worklet.js");
     const protocol = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${protocol}://${location.host}/voice?caller=${encodeURIComponent(callerId())}`);
+    const ws = new WebSocket(`${protocol}://${location.host}/voice?${callerQuery()}`);
     ws.binaryType = "arraybuffer";
     await new Promise((resolve, reject) => {
       ws.onopen = resolve;
@@ -115,7 +131,7 @@ class Call {
         this.outputRate = msg.outputSampleRate;
         $("title").textContent = `${msg.business} — test call`;
         $("providers").textContent = `${msg.providers.stt} · ${msg.providers.llm} · ${msg.providers.tts}`;
-        if (msg.returningCaller) addLine("system", "Returning caller: the agent has notes from your earlier calls.");
+        if (msg.returningCaller) addLine("system", "Returning caller: the agent has notes from earlier calls on this number.");
         break;
       case "state":
         setState(msg.state);

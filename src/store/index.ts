@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import type { ToolExecution } from "../mcp/gate.js";
 import type { ChatMessage } from "../sdk/types.js";
@@ -51,7 +52,33 @@ const SCHEMA = [
   // Added after the first release: who called, so a caller's calls can be found together.
   `alter table conversations add column if not exists caller_id text`,
   `create index if not exists conversations_caller on conversations (workspace_id, caller_id, started_at desc)`,
+  // Several people can share one number (a family phone): each is a member of that caller id.
+  `create table if not exists members (
+    id text primary key,
+    workspace_id text not null default 'default',
+    caller_id text not null,
+    name text not null,
+    name_key text not null,
+    relation text,
+    created_at timestamptz not null,
+    last_seen_at timestamptz not null,
+    unique (workspace_id, caller_id, name_key)
+  )`,
+  `alter table conversations add column if not exists member_id text references members(id) on delete set null`,
 ];
+
+export interface Member {
+  id: string;
+  name: string;
+  relation?: string;
+  calls: number;
+  lastSeenAt: Date;
+}
+
+/** "  Rahul  Sharma " → "rahul sharma": how member names are matched. */
+export function nameKey(name: string): string {
+  return name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
 
 export interface ConversationStart {
   id: string;
@@ -68,6 +95,8 @@ export interface ConversationStart {
 export interface ConversationSummary {
   id: string;
   callerId?: string;
+  /** Who on that number the conversation was with, once they said. */
+  memberName?: string;
   channel: string;
   business: string;
   startedAt: Date;
@@ -185,7 +214,7 @@ export class ConversationStore {
   /** Recent calls, newest first; only one caller's with `callerId`. */
   async list(limit = 20, filter: { callerId?: string; workspaceId?: string } = {}): Promise<ConversationSummary[]> {
     const { rows } = await this.sql.query<Row>(
-      `select c.*,
+      `select c.*, (select name from members where members.id = c.member_id) as member_name,
          (select count(*) from messages m where m.conversation_id = c.id and m.role in ('user', 'assistant') and m.content <> '')::int as message_count,
          (select content from messages m where m.conversation_id = c.id and m.role = 'user' order by seq limit 1) as first_caller_message
        from conversations c
@@ -215,9 +244,81 @@ export class ConversationStore {
     return details.filter((d): d is ConversationDetail => d !== undefined);
   }
 
+  /** The people known under one caller id (e.g. a family sharing a phone), most recently seen first. */
+  async members(callerId: string, workspaceId = "default"): Promise<Member[]> {
+    const { rows } = await this.sql.query<{ id: string; name: string; relation: string | null; last_seen_at: string | Date; calls: number }>(
+      `select m.*, (select count(*) from conversations c where c.member_id = m.id)::int as calls
+       from members m where m.workspace_id = $1 and m.caller_id = $2 order by m.last_seen_at desc`,
+      [workspaceId, callerId],
+    );
+    return rows.map((r) => ({ id: r.id, name: r.name, relation: r.relation ?? undefined, calls: Number(r.calls), lastSeenAt: new Date(r.last_seen_at) }));
+  }
+
+  /**
+   * Records who on this number the conversation is with. The same name (or a fuller form of it:
+   * "Rahul" then "Rahul Sharma") is the same member; a new name adds a member to the number.
+   */
+  async identifyMember(
+    conversationId: string,
+    callerId: string,
+    name: string,
+    options: { relation?: string; workspaceId?: string; now?: Date } = {},
+  ): Promise<{ member: Member; isNew: boolean }> {
+    const workspaceId = options.workspaceId ?? "default";
+    const now = (options.now ?? new Date()).toISOString();
+    const key = nameKey(name);
+    const display = name.normalize("NFKC").trim().replace(/\s+/g, " ");
+    if (!key) throw new Error("A name is needed");
+    return this.sql.transaction(async (tx) => {
+      const owner = await tx.query("select 1 from conversations where id = $1 and workspace_id = $2 and caller_id = $3", [
+        conversationId,
+        workspaceId,
+        callerId,
+      ]);
+      if (!owner.rows.length) throw new Error("That conversation is not with this caller");
+      const { rows } = await tx.query<{ id: string; name: string; name_key: string; relation: string | null }>(
+        "select id, name, name_key, relation from members where workspace_id = $1 and caller_id = $2",
+        [workspaceId, callerId],
+      );
+      const exact = rows.find((r) => r.name_key === key);
+      const partial = rows.filter((r) => r.name_key.startsWith(`${key} `) || key.startsWith(`${r.name_key} `));
+      const match = exact ?? (partial.length === 1 ? partial[0] : undefined);
+      let id: string;
+      if (match) {
+        id = match.id;
+        const fuller = key.length > match.name_key.length && !rows.some((r) => r.name_key === key);
+        await tx.query(
+          "update members set last_seen_at = $2, name = $3, name_key = $4, relation = coalesce($5, relation) where id = $1",
+          [id, now, fuller ? display : match.name, fuller ? key : match.name_key, options.relation ?? null],
+        );
+      } else {
+        id = randomUUID();
+        await tx.query(
+          `insert into members (id, workspace_id, caller_id, name, name_key, relation, created_at, last_seen_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $7)`,
+          [id, workspaceId, callerId, display, key, options.relation ?? null, now],
+        );
+      }
+      await tx.query("update conversations set member_id = $2 where id = $1", [conversationId, id]);
+      const [m] = (
+        await tx.query<{ name: string; relation: string | null; last_seen_at: string | Date; calls: number }>(
+          "select m.*, (select count(*) from conversations c where c.member_id = m.id)::int as calls from members m where id = $1",
+          [id],
+        )
+      ).rows;
+      return {
+        member: { id, name: m!.name, relation: m!.relation ?? undefined, calls: Number(m!.calls), lastSeenAt: new Date(m!.last_seen_at) },
+        isNew: !match,
+      };
+    });
+  }
+
   async get(id: string, options: { exact?: boolean } = {}): Promise<ConversationDetail | undefined> {
     const [row] = (
-      await this.sql.query<Row>("select c.*, 0 as message_count from conversations c where id = $1 or ($3 = false and id like $2) limit 1", [
+      await this.sql.query<Row>(
+        `select c.*, 0 as message_count, (select name from members where members.id = c.member_id) as member_name
+         from conversations c where id = $1 or ($3 = false and id like $2) limit 1`,
+        [
         id,
         `${id.replace(/[%_\\]/g, "")}%`,
         Boolean(options.exact),
@@ -288,6 +389,7 @@ export type SavedExecution = ToolExecution & { result?: string };
 interface Row {
   id: string;
   caller_id: string | null;
+  member_name?: string | null;
   channel: string;
   business: string;
   started_at: string | Date;
@@ -302,6 +404,7 @@ function toSummary(r: Row): ConversationSummary {
   return {
     id: r.id,
     callerId: r.caller_id ?? undefined,
+    memberName: r.member_name ?? undefined,
     channel: r.channel,
     business: r.business,
     startedAt: new Date(r.started_at),

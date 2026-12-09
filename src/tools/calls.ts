@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { phoneCallerId } from "../identity/phone.js";
 import { ConversationStore, type ConversationDetail } from "../store/index.js";
 
 /**
@@ -13,6 +14,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const callerFlag = process.argv.indexOf("--caller");
 const caller = callerFlag >= 0 ? process.argv[callerFlag + 1] : undefined;
 const arg = callerFlag >= 0 ? undefined : process.argv[2];
+const callerId = caller && !caller.includes(":") ? phoneCallerId(caller) : caller; // a bare number works too
 
 const store = await ConversationStore.open({
   databaseUrl: process.env.DATABASE_URL,
@@ -20,13 +22,21 @@ const store = await ConversationStore.open({
 });
 try {
   if (!arg || /^\d+$/.test(arg)) {
-    const calls = await store.list(arg ? Number(arg) : 20, { callerId: caller });
+    const calls = await store.list(arg ? Number(arg) : 20, { callerId });
+    if (callerId) {
+      const members = await store.members(callerId);
+      console.log(
+        members.length
+          ? `People on ${callerId}: ${members.map((m) => `${m.name}${m.relation ? ` (${m.relation})` : ""}, ${m.calls} conversation(s)`).join("; ")}\n`
+          : `No names recorded for ${callerId} yet.\n`,
+      );
+    }
     if (calls.length === 0) console.log("No calls saved yet. Make a call, then run this again.");
     for (const c of calls) {
       const duration = c.endedAt ? `${Math.round((c.endedAt.getTime() - c.startedAt.getTime()) / 1000)}s` : "open";
       const first = c.firstCallerMessage ? `"${truncate(c.firstCallerMessage, 50)}"` : "";
       console.log(
-        `${c.id.slice(0, 8)}  ${(c.callerId ?? "-").slice(0, 12).padEnd(12)}  ${c.startedAt.toLocaleString()}  ${duration.padStart(5)}  ${String(c.messages).padStart(3)} msgs  ${(c.language ?? "").padEnd(2)}  ${(c.endReason ?? "").padEnd(21)}  ${first}`,
+        `${c.id.slice(0, 8)}  ${(c.callerId ?? "-").slice(0, 19).padEnd(19)}  ${(c.memberName ?? "").slice(0, 12).padEnd(12)}  ${c.startedAt.toLocaleString()}  ${duration.padStart(5)}  ${String(c.messages).padStart(3)} msgs  ${(c.language ?? "").padEnd(2)}  ${(c.endReason ?? "").padEnd(21)}  ${first}`,
       );
     }
   } else {
@@ -45,7 +55,7 @@ try {
 function printCall(c: ConversationDetail): void {
   console.log(`Call ${c.id}`);
   console.log(`  ${c.business}, ${c.channel}, started ${c.startedAt.toLocaleString()}${c.endedAt ? `, ended ${c.endedAt.toLocaleString()} (${c.endReason})` : ""}`);
-  if (c.callerId) console.log(`  Caller: ${c.callerId} (npm run calls -- --caller ${c.callerId})`);
+  if (c.callerId) console.log(`  Caller: ${c.callerId}${c.memberName ? `, ${c.memberName}` : ""} (npm run calls -- --caller ${c.callerId})`);
   if (c.language) console.log(`  Language: ${c.language}`);
   console.log("");
   for (const m of c.transcript) {

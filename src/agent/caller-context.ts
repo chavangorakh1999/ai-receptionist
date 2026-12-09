@@ -1,4 +1,4 @@
-import type { ConversationDetail } from "../store/index.js";
+import type { ConversationDetail, Member } from "../store/index.js";
 import { LANGUAGE_NAMES } from "../config/business.js";
 
 const MAX_CHARS = 2400;
@@ -11,15 +11,11 @@ const EXCHANGE_MESSAGES = 6;
 export function callerRecap(calls: readonly ConversationDetail[], timezone: string): string | undefined {
   const blocks: string[] = [];
   for (const call of calls) {
-    const when = call.startedAt.toLocaleString("en-IN", {
-      timeZone: timezone,
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-    const lines = [`- Call on ${when}${call.language ? ` (${LANGUAGE_NAMES[call.language] ?? call.language})` : ""}${call.endReason ? `, ended: ${call.endReason}` : ""}`];
+    const when = dateTime(call.startedAt, timezone);
+    const who = call.memberName ? `with ${call.memberName}` : "they didn't say who";
+    const lines = [
+      `- ${CHANNEL_LABELS[call.channel] ?? "Conversation"} on ${when}, ${who}${call.language ? ` (${LANGUAGE_NAMES[call.language] ?? call.language})` : ""}${call.endReason ? `, ended: ${call.endReason}` : ""}`,
+    ];
 
     const actions = call.toolExecutions.filter((e) => e.status === "ok" || e.status === "unknown");
     const done = actions.filter((e) => e.status === "ok" && e.write);
@@ -42,6 +38,41 @@ export function callerRecap(calls: readonly ConversationDetail[], timezone: stri
     recap = recap ? `${recap}\n${block}` : block.slice(0, MAX_CHARS);
   }
   return recap;
+}
+
+/**
+ * Everything the agent is told about a returning number: who is known on it (a family can share a
+ * phone) and a recap of the latest conversations, by call or message.
+ */
+export function callerNotes(members: readonly Member[], calls: readonly ConversationDetail[], timezone: string): string | undefined {
+  const recap = callerRecap(calls, timezone);
+  if (!members.length && !recap) return undefined;
+  const people = members.map(
+    (m) => `${m.name}${m.relation ? ` (${m.relation})` : ""}: ${m.calls} conversation${m.calls === 1 ? "" : "s"}, last ${dateTime(m.lastSeenAt, timezone, false)}`,
+  );
+  return [
+    people.length ? `People known on this number:\n${people.map((p) => `- ${p}`).join("\n")}` : "No one on this number has said their name yet.",
+    recap ? `\nLatest conversations, newest first:\n${recap}` : "",
+  ]
+    .join("\n")
+    .trim();
+}
+
+const CHANNEL_LABELS: Record<string, string> = {
+  voice: "Call",
+  web: "Call",
+  whatsapp: "WhatsApp chat",
+  sms: "SMS",
+};
+
+function dateTime(at: Date, timezone: string, withTime = true): string {
+  return at.toLocaleString("en-IN", {
+    timeZone: timezone,
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    ...(withTime ? { hour: "numeric", minute: "2-digit" } : {}),
+  });
 }
 
 function compact(args: Record<string, unknown>): string {

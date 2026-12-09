@@ -29,6 +29,8 @@ const ToolRule = z.object({
   timeout_ms: z.number().int().min(100).optional(),
   /** Changes something (booking, cancellation). Writes are never retried and count toward limits. Default: true unless policy is auto. */
   write: z.boolean().optional(),
+  /** Runs without the caller hearing "let me check" (bookkeeping, not a lookup). */
+  quiet: z.boolean().optional(),
 });
 export type ToolRule = z.infer<typeof ToolRule>;
 

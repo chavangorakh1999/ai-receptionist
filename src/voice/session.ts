@@ -203,7 +203,7 @@ export class VoiceSession {
 
   private promptOptions() {
     return {
-      hasTools: Boolean(this.tools),
+      hasTools: Boolean(this.tools?.hasBusinessTools),
       knowledge: this.knowledge?.inline ? KnowledgeBase.format(this.knowledge.base.chunks) : undefined,
       knowledgeSearch: Boolean(this.knowledge && !this.knowledge.inline),
     };

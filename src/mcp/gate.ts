@@ -90,14 +90,19 @@ export class ToolGate {
     return this.backend.tools.length > 0;
   }
 
+  /** Tools that look things up or act for the caller, not just bookkeeping like identify_caller. */
+  get hasBusinessTools(): boolean {
+    return this.backend.tools.some((t) => !t.rule.quiet);
+  }
+
   get maxRounds(): number {
     return this.backend.config.limits.max_rounds_per_turn;
   }
 
-  /** Whether this call will actually run now (so the caller should hear "let me check"). */
+  /** Whether this call will actually run now and is worth a "let me check" to the caller. */
   willRun(call: ToolCall, ctx: GateContext): boolean {
     const tool = this.find(call.name);
-    if (!tool || !this.validate(tool, call.input).ok || this.limitReason(tool)) return false;
+    if (!tool || tool.rule.quiet || !this.validate(tool, call.input).ok || this.limitReason(tool)) return false;
     if (tool.rule.policy === "confirm") return this.isConfirmed(tool, call.input, ctx);
     return true;
   }

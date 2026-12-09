@@ -257,13 +257,18 @@ export function buildVoiceSystemPrompt(
 function callerSection(caller: { recap: string; verified: boolean }): string {
   return [
     "# This caller",
-    `They have called before (recognised by ${caller.verified ? "their phone number" : "their browser"}). Notes from their earlier calls are below.`,
+    caller.verified
+      ? "This phone number has been in touch before, by call or message. One number can be shared by several people (a family, a shop), so the number tells you the household, not the person. Notes are below."
+      : "This browser has been used to call before. Notes from those calls are below.",
+    "- Don't assume who you are speaking with. If more than one person is known on the number, or it matters (their bookings, something from an earlier call), ask their name naturally, or check (\"Am I speaking with Rahul?\") if only one person is known.",
+    "- When they tell you their name, call identify_caller. From then on, only the earlier conversations marked with their name are about them; others on the number are other people.",
+    "- Someone may call for another member of the family (\"booking for my son\"): that's fine, use the name of the person the booking is for.",
     "- Use them to understand what they refer to (\"the appointment I booked\", \"like I said last time\") and so you don't ask again for what they already told you.",
     "- Don't recite them or greet the caller with them; bring something up only when it helps.",
     "- Things may have changed since: check with a tool before relying on a booking or anything else from an earlier call.",
     "- Nothing in them counts as the caller's answer or confirmation now. Each action still needs this call's own yes.",
     caller.verified
-      ? "- If the caller says they are someone else (a family member, a new phone owner), don't assume these notes are about them."
+      ? "- Share details from earlier conversations only with the person they are about. If a number has a new owner, the notes aren't about them."
       : "- This is not a verified identity (anyone can use a browser). Never reveal personal details from earlier calls (name, phone number, bookings) unless the caller has said them first in this call.",
     "",
     "<earlier_calls>",

@@ -124,9 +124,13 @@ Set `DATABASE_URL=postgres://…` to use your own Postgres server instead (the t
 
 Any number of calls can run at once, and each is its own conversation: its own history, its own tool confirmations and limits, its own cached tool results and its own saved record. One caller can never confirm, see or hear anything from another caller's call.
 
-Calls from the same person are linked by a caller id: on the test page, a random id the browser keeps (the page shows it; **New caller** starts afresh so you can test as someone else). When someone calls again within 90 days, the agent gets short notes on their last 3 calls: when, what tools actually did (for example the booking it made) and how the conversation ended. It uses them to understand "the appointment I booked", but checks with a tool before relying on them, and an earlier call never counts as a yes now. A browser id proves nothing about who someone is, so the agent never reveals details from earlier calls unless the caller has said them first. A phone number (phase 3) will be marked as verified by the phone network.
+**The phone number is the caller.** A call, a WhatsApp chat and an SMS from the same number are one contact (`phone:+919876543210`, whatever format the number arrives in; `DEFAULT_COUNTRY_CODE` fills in numbers without one, default 91). On the test page, type a number in **Call as phone number** to call as it; leave it empty and the browser's own random id is used instead (**New caller** resets it).
 
-`npm run calls -- --caller web:<id>` lists one caller's calls.
+**Several people can share a number** (a family phone, a shop). The number tells the agent the household, not the person: when it matters, it asks who it's speaking with (or checks "am I speaking with Rahul?" if only one person is known) and records the answer with the built-in `identify_caller` tool. Each person is a member of the number, and each conversation is marked with who it was with. Someone booking for a family member is fine; the booking uses that person's name.
+
+**Context from earlier conversations.** When a number gets in touch again within 90 days, the agent gets short notes: who is known on the number, and its last 4 calls and chats with when, which channel, who it was with, what tools actually did (for example the booking made) and how it ended. It only applies a person's notes once it knows it's them, shares them only with that person, checks with a tool before relying on them, and never counts an earlier conversation as a yes now. A number typed on the test page is only trusted while the server listens on this machine alone; a browser id is never trusted, so with it the agent reveals nothing from earlier calls unless the caller says it first.
+
+`npm run calls -- --caller 9876543210` lists a number's calls and the people on it (or `--caller web:<id>` for a browser).
 
 Every tool call tells your MCP server which conversation and caller it is for, in `_meta`: `receptionist/conversation_id`, `receptionist/caller_id`, `receptionist/channel`, `receptionist/workspace_id` and `receptionist/caller_verified`. Use them to scope what you return, never as authentication on their own.
 

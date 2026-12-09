@@ -8,6 +8,8 @@ export interface LocalTool {
   description: string;
   inputSchema: Record<string, unknown>;
   run(args: Record<string, unknown>): Promise<ToolCallResult>;
+  /** No "let me check" before it runs (e.g. noting the caller's name). */
+  quiet?: boolean;
 }
 
 const DEFAULT_LIMITS = McpConfigSchema.parse({}).limits;
@@ -28,7 +30,7 @@ export class ToolSet implements ToolBackend {
       tool: t.name,
       description: t.description,
       inputSchema: t.inputSchema,
-      rule: { policy: "auto" },
+      rule: { policy: "auto", ...(t.quiet ? { quiet: true } : {}) },
       write: false,
     }));
   }
