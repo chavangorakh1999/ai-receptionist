@@ -49,6 +49,17 @@ export class WhatsAppApi {
     return this.send({ to, type: "template", template: { name, language: { code: language } } });
   }
 
+  /** Answers or ends a WhatsApp call (Cloud API Calling): pre_accept and accept carry our SDP answer. */
+  async callAction(callId: string, action: "pre_accept" | "accept" | "reject" | "terminate", sdp?: string): Promise<void> {
+    const body = { messaging_product: "whatsapp", call_id: callId, action, ...(sdp ? { session: { sdp_type: "answer", sdp } } : {}) };
+    const res = await this.doFetch(`https://graph.facebook.com/${this.version}/${this.phoneNumberId}/calls`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${this.accessToken}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`WhatsApp call ${action} failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
+  }
+
   private async send(message: object): Promise<void> {
     const res = await this.doFetch(`https://graph.facebook.com/${this.version}/${this.phoneNumberId}/messages`, {
       method: "POST",

@@ -5,6 +5,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ## Unreleased
 
 ### Added
+- WhatsApp voice calls (Cloud API Calling): customer-started calls are answered over WebRTC with Opus audio, free on WhatsApp's side, with a WhatsApp message after missed calls. Runs alongside Twilio phone calls.
 - Browser voice calls with streaming speech-to-text, LLM and text-to-speech; barge-in, end-of-turn detection, silence handling and per-turn latency metrics.
 - Providers: AWS Transcribe, Bedrock and Polly (default); Deepgram, OpenAI-compatible LLMs, ElevenLabs and OpenAI TTS; mock providers for working without keys.
 - Natural speech: thinking sounds, "let me check" before live lookups, replies in the caller's language, call time limit and hang-up when the caller is done.
