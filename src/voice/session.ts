@@ -142,6 +142,8 @@ export interface VoiceSessionOptions {
    * up after 1.5 s) and whether the channel vouches for who they are.
    */
   caller?: { verified: boolean; recap: () => Promise<string | undefined> };
+  /** The caller's number when the phone network or WhatsApp vouches for it, so tools can use it without asking. */
+  callerNumber?: string;
 }
 
 export class VoiceSession {
@@ -150,6 +152,7 @@ export class VoiceSession {
   private readonly transport: Transport;
   private readonly log: Logger;
   private readonly clearAckTimeoutMs: number;
+  private readonly callerNumber?: string;
   private readonly maxCallMs: number;
   private readonly tools?: ToolGate;
   private readonly knowledge?: { base: KnowledgeBase; inline: boolean };
@@ -192,6 +195,7 @@ export class VoiceSession {
     this.transport = options.transport;
     this.log = options.logger;
     this.clearAckTimeoutMs = options.clearAckTimeoutMs ?? 1500;
+    this.callerNumber = options.callerNumber;
     this.maxCallMs = options.maxCallMs ?? this.config.voice.max_call_seconds * 1000;
     this.tools = options.tools?.hasTools ? options.tools : undefined;
     this.knowledge = options.knowledge;
@@ -206,6 +210,7 @@ export class VoiceSession {
       hasTools: Boolean(this.tools?.hasBusinessTools),
       knowledge: this.knowledge?.inline ? KnowledgeBase.format(this.knowledge.base.chunks) : undefined,
       knowledgeSearch: Boolean(this.knowledge && !this.knowledge.inline),
+      callerNumber: this.callerNumber,
     };
   }
 

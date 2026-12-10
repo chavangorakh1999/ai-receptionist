@@ -1,3 +1,4 @@
+import { withoutThinking } from "../agent/thinking.js";
 import type { LLMProvider, Providers, STTProvider, TTSProvider } from "../sdk/types.js";
 import { BedrockLLM } from "./llm-bedrock.js";
 import { OpenAICompatibleLLM } from "./llm-openai-compatible.js";
@@ -35,7 +36,7 @@ const num = (v: string | undefined) => (v ? Number(v) : undefined);
 
 export function createProviders(env: Env = process.env): Providers {
   const chosen = choices(env);
-  return { stt: createSTT(chosen.stt, env), llm: createLLM(chosen.llm, env), tts: createTTS(chosen.tts, env) };
+  return { stt: createSTT(chosen.stt, env), llm: withoutThinking(createLLM(chosen.llm, env)), tts: createTTS(chosen.tts, env) };
 }
 
 function createSTT(kind: string, env: Env): STTProvider {

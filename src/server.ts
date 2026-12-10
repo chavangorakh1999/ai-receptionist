@@ -148,6 +148,7 @@ function createVoiceSession(options: { transport: Transport; context: CallContex
             },
           }
         : undefined,
+    callerNumber: context.callerVerified && context.callerId?.startsWith("phone:") ? context.callerId.slice(6) : undefined,
     transport: options.transport,
   });
 }
