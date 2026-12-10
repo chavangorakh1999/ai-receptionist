@@ -10,6 +10,8 @@ export interface DemoCalendarOptions {
   /** "HH:MM-HH:MM" per weekday (0 = Sunday); missing = closed. */
   hours?: Record<number, string>;
   slotMinutes?: number;
+  /** "HH:MM-HH:MM" breaks every open day (default: lunch 13:30-14:30). */
+  breaks?: string[];
   services?: string[];
   /** For tests: a fixed "now". */
   now?: () => Date;
@@ -26,10 +28,41 @@ interface Booking {
 
 const DEFAULT_HOURS: Record<number, string> = { 1: "10:00-20:00", 2: "10:00-20:00", 3: "10:00-20:00", 4: "10:00-20:00", 5: "10:00-20:00", 6: "10:00-20:00" };
 
+/** Any way a number is written ("98765 43210", "+91-98765-43210", "०९८७६५४३२१०") as +<country><number>; India by default. */
+export function normalizePhone(raw: string, countryCode = "91"): string | undefined {
+  // Digits in any script (Devanagari, Bengali, …) become 0-9.
+  const ascii = raw.replace(/\p{Nd}/gu, (d) => String(Number.parseInt(d, 10) || digitValue(d)));
+  const plus = /^\s*(\+|00)/.test(ascii);
+  let digits = ascii.replace(/\D/g, "");
+  if (ascii.trim().startsWith("00")) digits = digits.slice(2);
+  if (!plus) {
+    if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+    if (digits.length === 10) digits = countryCode + digits;
+  }
+  return digits.length >= 11 && digits.length <= 15 ? `+${digits}` : undefined;
+}
+
+/** The numeric value of a Unicode decimal digit (parseInt only reads ASCII). */
+function digitValue(d: string): number {
+  const code = d.codePointAt(0)!;
+  // Unicode decimal digits come in runs of ten starting at a code point ending in 0 (or 6 for some scripts).
+  for (const zero of [0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0be6, 0x0c66, 0x0ce6, 0x0d66, 0x0660, 0x06f0, 0xff10]) {
+    if (code >= zero && code < zero + 10) return code - zero;
+  }
+  return 0;
+}
+
+/** Says exactly what is wrong with a number, so the agent can fix it or ask for just that. */
+function phoneProblem(raw: string): string {
+  const n = raw.replace(/\p{Nd}/gu, "0").replace(/\D/g, "").length;
+  return `"${raw}" is not a full mobile number: it has ${n} digit(s), and an Indian mobile number has 10 (or 12 with 91 in front). Send digits only, e.g. "9876543210". If the caller hasn't given all 10 digits, ask only for the number again.`;
+}
+
 export function createDemoCalendar(options: DemoCalendarOptions = {}): { server: McpServer; bookings: Map<string, Booking> } {
   const timezone = options.timezone ?? "Asia/Kolkata";
   const hours = options.hours ?? DEFAULT_HOURS;
   const slotMinutes = options.slotMinutes ?? 30;
+  const breaks = (options.breaks ?? ["13:30-14:30"]).map((b) => b.split("-").map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5))) as [number, number]);
   const services = options.services ?? ["consultation", "cleaning", "filling", "root canal", "braces consultation"];
   const now = options.now ?? (() => new Date());
   const bookings = new Map<string, Booking>();
@@ -55,11 +88,25 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
     const slots: string[] = [];
     for (let m = open; m + slotMinutes <= close; m += slotMinutes) {
       if (date === today() && m <= nowMinutes() + 30) continue; // too soon
+      if (breaks.some(([from, to]) => m < to && m + slotMinutes > from)) continue; // lunch
       const t = toTime(m);
       if (!taken(date, t)) slots.push(t);
     }
     return slots;
   }
+
+  const dayName = (d: string) => {
+    const diff = Math.round((Date.parse(`${d}T12:00:00Z`) - Date.parse(`${today()}T12:00:00Z`)) / 86400000);
+    const label = new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
+    return diff === 0 ? `today, ${label}` : diff === 1 ? `tomorrow, ${label}` : label;
+  };
+  /** Up to three times: the first free in the morning, the afternoon and the evening. */
+  const spread = (slots: string[]) => {
+    const parts = [slots.find((t) => toMin(t) < 720), slots.find((t) => toMin(t) >= 720 && toMin(t) < 960), slots.find((t) => toMin(t) >= 960)];
+    const picked = parts.filter((t): t is string => Boolean(t));
+    for (const t of slots) if (picked.length < 3 && !picked.includes(t)) picked.push(t);
+    return picked.sort();
+  };
 
   const result = (data: unknown, isError = false) => ({
     content: [{ type: "text" as const, text: JSON.stringify(data) }],
@@ -74,7 +121,7 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
   server.registerTool(
     "find_slots",
     {
-      description: "Free appointment slots on a date (default: the next open day). Returns up to 8 times.",
+      description: "Free appointment slots on a date (default: the next open day). Says which day it is, and suggests three times spread over the day.",
       inputSchema: { date: date.optional() },
     },
     async ({ date: asked }) => {
@@ -84,9 +131,20 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
         day = new Date(Date.parse(`${day}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
       }
       const slots = freeSlots(day);
-      return result({ date: day, open: Boolean(hours[weekday(day)]), free_slots: slots.slice(0, 8), more: Math.max(0, slots.length - 8) });
+      const moved = !asked && day !== today();
+      return result({
+        date: day,
+        day: dayName(day),
+        ...(moved ? { note: `No free times left today. These are for ${dayName(day)}.` } : {}),
+        open: Boolean(hours[weekday(day)]),
+        // A person offers two or three times, not the whole list.
+        suggested: spread(slots),
+        free_slots: slots,
+      });
     },
   );
+
+  const phone = z.string().min(1).max(40).describe("Caller's mobile number, digits only, e.g. 9876543210");
 
   server.registerTool(
     "create_booking",
@@ -94,7 +152,7 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
       description: "Book an appointment in a free slot.",
       inputSchema: {
         name: z.string().min(1).describe("Caller's name"),
-        phone: z.string().regex(/^\+?[0-9 ]{10,15}$/).describe("Caller's mobile number"),
+        phone,
         service: z.enum(services as [string, ...string[]]),
         date,
         time,
@@ -105,7 +163,9 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
       if (!freeSlots(args.date).includes(args.time)) {
         return result({ error: "That slot is not free.", free_slots: freeSlots(args.date).slice(0, 5) }, true);
       }
-      const booking: Booking = { id: `B${nextId++}`, ...args, phone: args.phone.replace(/\s/g, "") };
+      const number = normalizePhone(args.phone);
+      if (!number) return result({ error: phoneProblem(args.phone) }, true);
+      const booking: Booking = { id: `B${nextId++}`, ...args, phone: number };
       bookings.set(booking.id, booking);
       return result({ booked: true, booking });
     },
@@ -115,11 +175,12 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
     "find_bookings",
     {
       description: "Upcoming bookings for a phone number.",
-      inputSchema: { phone: z.string().regex(/^\+?[0-9 ]{10,15}$/) },
+      inputSchema: { phone },
     },
     async ({ phone }) => {
-      const digits = phone.replace(/\s/g, "");
-      const found = [...bookings.values()].filter((b) => b.phone === digits && b.date >= today());
+      const number = normalizePhone(phone);
+      if (!number) return result({ error: phoneProblem(phone) }, true);
+      const found = [...bookings.values()].filter((b) => b.phone === number && b.date >= today());
       return result({ bookings: found });
     },
   );
@@ -128,11 +189,11 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
     "cancel_booking",
     {
       description: "Cancel a booking. The phone number must match the one it was booked with.",
-      inputSchema: { booking_id: z.string(), phone: z.string().regex(/^\+?[0-9 ]{10,15}$/) },
+      inputSchema: { booking_id: z.string(), phone },
     },
     async ({ booking_id, phone }) => {
       const booking = bookings.get(booking_id);
-      if (!booking || booking.phone !== phone.replace(/\s/g, "")) {
+      if (!booking || booking.phone !== normalizePhone(phone)) {
         return result({ error: "No booking with that ID for this phone number." }, true);
       }
       bookings.delete(booking_id);

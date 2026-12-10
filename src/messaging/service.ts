@@ -359,6 +359,7 @@ export class MessagingService {
       knowledge: knowledge?.inline ? KnowledgeBase.format(knowledge.base.chunks) : undefined,
       knowledgeSearch: Boolean(knowledge && !knowledge.inline),
       caller: c.notes ? { recap: c.notes, verified: c.context.callerVerified } : undefined,
+      callerNumber: c.context.callerVerified && c.context.callerId?.startsWith("phone:") ? c.context.callerId.slice(6) : undefined,
     });
     const languageName = LANGUAGE_NAMES[c.language] ?? c.language;
     const notes: ChatMessage[] = [{ role: "system", content: `Language note: they are writing in ${languageName}. Reply in ${languageName}, in the script they use.` }];
