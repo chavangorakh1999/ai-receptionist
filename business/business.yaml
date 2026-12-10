@@ -99,15 +99,17 @@ voice:
     en: "Sorry, I didn't quite catch that. Could you say it again?"
     hi: "सॉरी, ठीक से सुनाई नहीं दिया। एक बार फिर से बोलेंगे?"
   # Played when a reply takes longer than thinking_filler_ms, like a person's "hmm" (0 turns it off).
+  # Use the sounds each language really pauses with, not spellings of English ones: a Hindi
+  # speaker says "जी…" or "अच्छा…", and the voice pronounces real words cleanly.
   thinking_fillers:
-    en: ["Hmm…", "Umm…", "Mm…"]
-    hi: ["हम्म…", "अं…", "उम्म…"]
+    en: ["Hmm…", "Mm…", "Ah…"]
+    hi: ["जी…", "अच्छा…", "हाँ…"]
   thinking_filler_ms: 700
   # Said straight away when the caller asks something that needs live information
   # (open right now, today's availability). Ordinary questions get no "let me check".
   checking_phrases:
-    en: ["Let me just check that for you.", "One sec, let me check."]
-    hi: ["एक मिनट, मैं चेक करती हूँ।", "रुकिए, अभी देख के बताती हूँ।"]
+    en: ["One sec, let me check.", "Let me just have a look.", "Hang on, I'll check that."]
+    hi: ["एक सेकंड जी, देख के बताती हूँ।", "रुकिए, अभी चेक करती हूँ।", "जी, एक मिनट… देखते हैं।"]
   # Longest a call may last. At the limit Priya finishes her sentence, says this and hangs up.
   max_call_seconds: 300
   time_limit_message:

@@ -92,3 +92,27 @@ describe("phone numbers in tools", () => {
     expect(buildVoiceSystemPrompt(testConfig(), now, { hasTools: true })).not.toContain("vouches for it");
   });
 });
+
+describe("each language sounds like itself", () => {
+  it("the prompt carries each spoken language's own reactions, pause words and sentences, not English ones", async () => {
+    const { parseBusinessConfig } = await import("../src/config/business.js");
+    const base = { version: 1, business: { name: "Shop", description: "A small shop that answers calls from its customers." } };
+    const hi = buildVoiceSystemPrompt(parseBusinessConfig({ ...base, agent: { name: "Priya", languages: ["en", "hi"], greeting: "Hello." } }), new Date(), {});
+    expect(hi).toContain("## Hindi");
+    expect(hi).toContain("\"मतलब\"");
+    expect(hi).toContain("Never put English fillers");
+    expect(hi).not.toContain("like \"um\" or \"so\"");
+    expect(hi).not.toContain("## Marathi");
+    const en = buildVoiceSystemPrompt(parseBusinessConfig({ ...base, agent: { name: "Sam", languages: ["en"], greeting: "Hello." } }), new Date(), {});
+    expect(en).not.toContain("## Hindi");
+  });
+
+  it("default thinking sounds are real words in each language, not spellings of English noises", async () => {
+    const { parseBusinessConfig } = await import("../src/config/business.js");
+    const config = parseBusinessConfig({ version: 1, business: { name: "Shop", description: "A small shop that answers calls from its customers." }, agent: { name: "Sam", greeting: "Hello." } });
+    const fillers = config.voice.thinking_fillers as Record<string, string[]>;
+    expect(fillers.hi).not.toContain("उम्म…");
+    expect(fillers.hi).toContain("जी…");
+    expect((config.voice.checking_phrases as Record<string, string[]>).hi!.length).toBeGreaterThan(1);
+  });
+});

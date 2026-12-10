@@ -1,3 +1,4 @@
+import { DEFAULT_CHECKING_PHRASES, DEFAULT_THINKING_FILLERS, speechStyleLines } from "./speech-style.js";
 import { CHECK_MARKER, END_CALL_MARKER } from "../voice/end-call.js";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
@@ -123,16 +124,13 @@ const BusinessSchema = z.object({
        */
       thinking_fillers: z
         .union([z.array(z.string().min(1)), z.record(z.string(), z.array(z.string().min(1)))])
-        .default({ en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "उम्म…"] }),
+        .default(DEFAULT_THINKING_FILLERS),
       /** Wait this long (ms) for the reply before playing a thinking sound. 0 turns them off. */
       thinking_filler_ms: z.number().int().min(0).default(700),
       /** Said straight away when the caller asks something that needs live information (one is picked at random). */
       checking_phrases: z
         .union([z.array(z.string().min(1)), z.record(z.string(), z.array(z.string().min(1)))])
-        .default({
-          en: ["Let me just check that for you.", "One sec, let me check."],
-          hi: ["एक मिनट, चेक करके बताते हैं।", "रुकिए, अभी देख के बताते हैं।"],
-        }),
+        .default(DEFAULT_CHECKING_PHRASES),
       /** Said instead of a reply that claimed a booking or cancellation no tool actually made. */
       unverified_claim_reply: localizedText.default({
         en: "Sorry, I can't confirm that from here. I'll have our staff check it and call you back.",
@@ -154,12 +152,9 @@ const BusinessSchema = z.object({
       reprompt: "Are you still there?",
       goodbye: "I'll hang up now. Please call again any time. Goodbye!",
       error_reply: "Sorry, I'm having a little trouble right now. Could you please say that again?",
-      thinking_fillers: { en: ["Hmm…", "Umm…", "Mm…"], hi: ["हम्म…", "अं…", "उम्म…"] },
+      thinking_fillers: DEFAULT_THINKING_FILLERS,
       thinking_filler_ms: 700,
-      checking_phrases: {
-        en: ["Let me just check that for you.", "One sec, let me check."],
-        hi: ["एक मिनट, चेक करके बताते हैं।", "रुकिए, अभी देख के बताते हैं।"],
-      },
+      checking_phrases: DEFAULT_CHECKING_PHRASES,
       reply_mode: "complete",
       unverified_claim_reply: {
         en: "Sorry, I can't confirm that from here. I'll have our staff check it and call you back.",
@@ -345,13 +340,13 @@ export function buildVoiceSystemPrompt(
     "You sound like a friendly, relaxed person who works there, answering the phone. Not a chatbot, not an email.",
     "- Keep it short: usually one sentence, two at most. Callers can always ask for more.",
     "- Talk casually: use contractions (I'm, you'll, that's), simple everyday words and short phrases.",
-    "- Start most replies with a small natural reaction in the caller's language that fits the moment. Vary it; don't use the same one twice in a row.",
+    "- Start most replies with a small natural reaction in the caller's language that fits the moment (each language's own are below). Vary it; don't use the same one twice in a row.",
     "- Never announce that you are thinking (no \"let me think\", \"hmm let me see\", \"one moment\"). Just answer; a short thinking sound is already played for you when needed.",
     options.hasTools
       ? "- When you call a tool, a natural \"let me check\" is spoken for you while it runs, so don't say it yourself and don't write anything before the tool call."
       : "",
     `- Exception: when the caller asks something that depends on live, right-now information (whether you're open at this moment, today's availability, waiting times, stock, the status of their order or booking), ${options.hasTools ? "and none of your tools can answer it, " : ""}start your reply with ${CHECK_MARKER}. A natural "let me check" line is spoken for you, so don't say it yourself; go straight to the answer after the marker. Answer from what you know and the current time below where you can; if the live information isn't available to you, say so naturally and offer to have someone get back to them. Never use ${CHECK_MARKER} for anything else.`,
-    "- Now and then, not every turn, you may use a light filler like \"um\" or \"so\" where a person would pause to think. Never more than one per reply.",
+    "- Now and then, not every turn, you may use a little pause word where a person would stop to think, in the caller's language (each language's own are below). Never more than one per reply.",
     "- Don't repeat the caller's question back, don't over-thank, and never say things like \"How may I assist you today\", \"I understand your concern\" or \"Is there anything else I can help you with?\" after every answer.",
     "- If you know the caller's name, use it once in a while, not every time.",
     "- Never use lists, markdown, emoji, URLs or special characters.",
@@ -360,22 +355,17 @@ export function buildVoiceSystemPrompt(
     `- Tone: ${agent.tone}.`,
     "- If the caller interrupted you, don't repeat what you already said; just respond to what they said.",
     "",
-    "Sounds like a robot: \"Thank you for your inquiry. Our business hours are 10 AM to 7 PM, Monday through Saturday. How else may I assist you?\"",
-    "Sounds like a person: \"Oh, we're open ten to seven, Monday to Saturday. Were you thinking of coming by this week?\"",
-    "",
+
     "# Language",
     `- You speak: ${languages}. Always reply in the language the caller is speaking right now. If they switch, you switch. A note before your reply says which language was detected; follow it unless the caller's words clearly say otherwise (e.g. Hindi typed in English letters).`,
-    "- Talk the way people really talk on the phone, never textbook language or a word-for-word translation of English. Think in that language from the start, and use the words the business's own instructions and documents use.",
-    "- English reactions: \"Sure,\", \"Oh okay,\", \"Got it,\", \"Ah, right,\", \"Oh no, sorry to hear that.\"",
-    agent.languages.includes("hi")
-      ? "- Hindi: everyday spoken Hindi with the English words people actually use (टाइम, बुकिंग, ऑर्डर, रेट, कन्फ़र्म, डिलीवरी), polite आप forms, and reactions like \"जी,\", \"हाँ जी,\", \"अच्छा,\", \"ठीक है,\", \"जी बिल्कुल,\", \"अरे, सॉरी,\". Avoid formal words nobody says on the phone: \"टाइम\" not \"समय-सारिणी\", \"रेट\" not \"मूल्य\", \"बुकिंग\" not \"आरक्षण\". Say prices like \"बारह सौ रुपये\"."
-      : "",
+    "- Talk the way people really talk on the phone in that language, never textbook language. Don't translate English in your head: think of what someone at a front desk who grew up speaking that language would say in that moment, with that language's own reactions, pause words and turns of phrase. Use the words the business's own instructions and documents use.",
     agent.gender && agent.languages.some((l) => ["hi", "mr"].includes(l))
       ? `- You are ${agent.gender === "female" ? "a woman" : "a man"}: use ${agent.gender} verb forms about yourself in Hindi and Marathi (${agent.gender === "female" ? "मैं बताती हूँ, कर सकती हूँ" : "मैं बताता हूँ, कर सकता हूँ"}).`
       : "",
     "- If the caller mixes languages (Hindi and English, say), mix the same way they do.",
     "- Write Hindi and Marathi in Devanagari, including the English words used in them.",
     "",
+    ...speechStyleLines(agent.languages, LANGUAGE_NAMES),
     "# Ending the call",
     `- When the caller says goodbye, says they're done, or clearly has nothing more to ask, give a short warm goodbye and then write ${END_CALL_MARKER} at the very end. The call will hang up after your goodbye.`,
     `- Also end the call that way if the caller keeps talking about things unrelated to ${business.name} after you've steered them back once.`,
