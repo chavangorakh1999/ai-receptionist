@@ -10,6 +10,8 @@ export interface DemoCalendarOptions {
   /** "HH:MM-HH:MM" per weekday (0 = Sunday); missing = closed. */
   hours?: Record<number, string>;
   slotMinutes?: number;
+  /** "HH:MM-HH:MM" breaks every open day (default: lunch 13:30-14:30). */
+  breaks?: string[];
   services?: string[];
   /** For tests: a fixed "now". */
   now?: () => Date;
@@ -60,6 +62,7 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
   const timezone = options.timezone ?? "Asia/Kolkata";
   const hours = options.hours ?? DEFAULT_HOURS;
   const slotMinutes = options.slotMinutes ?? 30;
+  const breaks = (options.breaks ?? ["13:30-14:30"]).map((b) => b.split("-").map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5))) as [number, number]);
   const services = options.services ?? ["consultation", "cleaning", "filling", "root canal", "braces consultation"];
   const now = options.now ?? (() => new Date());
   const bookings = new Map<string, Booking>();
@@ -85,11 +88,25 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
     const slots: string[] = [];
     for (let m = open; m + slotMinutes <= close; m += slotMinutes) {
       if (date === today() && m <= nowMinutes() + 30) continue; // too soon
+      if (breaks.some(([from, to]) => m < to && m + slotMinutes > from)) continue; // lunch
       const t = toTime(m);
       if (!taken(date, t)) slots.push(t);
     }
     return slots;
   }
+
+  const dayName = (d: string) => {
+    const diff = Math.round((Date.parse(`${d}T12:00:00Z`) - Date.parse(`${today()}T12:00:00Z`)) / 86400000);
+    const label = new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
+    return diff === 0 ? `today, ${label}` : diff === 1 ? `tomorrow, ${label}` : label;
+  };
+  /** Up to three times: the first free in the morning, the afternoon and the evening. */
+  const spread = (slots: string[]) => {
+    const parts = [slots.find((t) => toMin(t) < 720), slots.find((t) => toMin(t) >= 720 && toMin(t) < 960), slots.find((t) => toMin(t) >= 960)];
+    const picked = parts.filter((t): t is string => Boolean(t));
+    for (const t of slots) if (picked.length < 3 && !picked.includes(t)) picked.push(t);
+    return picked.sort();
+  };
 
   const result = (data: unknown, isError = false) => ({
     content: [{ type: "text" as const, text: JSON.stringify(data) }],
@@ -104,7 +121,7 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
   server.registerTool(
     "find_slots",
     {
-      description: "Free appointment slots on a date (default: the next open day). Returns up to 8 times.",
+      description: "Free appointment slots on a date (default: the next open day). Says which day it is, and suggests three times spread over the day.",
       inputSchema: { date: date.optional() },
     },
     async ({ date: asked }) => {
@@ -114,7 +131,16 @@ export function createDemoCalendar(options: DemoCalendarOptions = {}): { server:
         day = new Date(Date.parse(`${day}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
       }
       const slots = freeSlots(day);
-      return result({ date: day, open: Boolean(hours[weekday(day)]), free_slots: slots.slice(0, 8), more: Math.max(0, slots.length - 8) });
+      const moved = !asked && day !== today();
+      return result({
+        date: day,
+        day: dayName(day),
+        ...(moved ? { note: `No free times left today. These are for ${dayName(day)}.` } : {}),
+        open: Boolean(hours[weekday(day)]),
+        // A person offers two or three times, not the whole list.
+        suggested: spread(slots),
+        free_slots: slots,
+      });
     },
   );
 

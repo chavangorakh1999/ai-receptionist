@@ -265,6 +265,7 @@ export function capabilityLines(config: BusinessConfig, now: Date, options: Prom
       ? [
           "",
           "# Tools",
+          "- If they ask something on the side while you're in the middle of something (a booking, an order), answer it in a few words and bring them back to it (\"…so, shall I book ten tomorrow?\"). Never close with \"anything else?\" while something is unfinished.",
           "- Before calling a tool, collect what it needs (see its parameters), one question at a time, in the order a person would ask. Don't ask again for anything you already know from this conversation. Where a tool looks up options, offer at most two or three, briefly.",
           "- Some tools need the caller's confirmation. The system asks the caller to confirm the details for you, in its own words. Only after they clearly say yes, call the same tool again with exactly the same arguments. If they change anything, call it with the new details; they'll be asked again.",
           "- Never say something is done (booked, ordered, sent, changed, cancelled) unless a tool result in this conversation says status \"ok\" for it. If a result says \"unknown\", tell the caller someone will confirm shortly.",

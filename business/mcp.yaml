@@ -17,7 +17,7 @@ servers:
       find_slots:
         policy: auto
         alias: check_availability
-        description: Free appointment times on a date (YYYY-MM-DD). Leave the date out for the next open day.
+        description: Free appointment times on a date (YYYY-MM-DD). Leave the date out for the next open day. The result says which day it is; offer its suggested times, not the whole list.
         cache_ttl: 20
       find_bookings:
         policy: auto

@@ -50,6 +50,25 @@ describe("reasoning is never spoken or sent", () => {
   });
 });
 
+describe("the demo calendar talks like a front desk", () => {
+  it("says when the times are for another day, skips lunch, and suggests three spread-out times", async () => {
+    const { createDemoCalendar } = await import("../examples/demo-calendar/calendar.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const { server } = createDemoCalendar({ now: () => new Date("2026-12-10T13:31:00Z") }); // 7:01 pm in India
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const data = JSON.parse(((await client.callTool({ name: "find_slots", arguments: {} })).content as Array<{ text: string }>)[0]!.text);
+    expect(data.day).toBe("tomorrow, Friday 11 December");
+    expect(data.note).toMatch(/No free times left today/);
+    expect(data.suggested.length).toBeLessThanOrEqual(3);
+    expect(data.free_slots.some((t: string) => t >= "13:30" && t < "14:30")).toBe(false);
+    await client.close();
+  });
+});
+
 describe("phone numbers in tools", () => {
   it("the demo calendar reads any way a number is written, Hindi digits included", () => {
     for (const raw of ["9876543210", "98765 43210", "+91-98765-43210", "(0)98765-43210", "९८७६५४३२१०", "+९१ ९८७६५ ४३२१०"]) {
@@ -65,6 +84,7 @@ describe("phone numbers in tools", () => {
       buildMessageSystemPrompt(testConfig(), "whatsapp", now, { hasTools: true, callerNumber: "+919876543210" }),
     ]) {
       expect(prompt).toContain("never for everything again");
+      expect(prompt).toContain("bring them back to it");
       expect(prompt).toContain("digits 0-9");
       expect(prompt).toContain("from +919876543210");
       expect(prompt).toContain("ending 3210");
