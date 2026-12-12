@@ -28,6 +28,7 @@ import { registerPhoneRoutes } from "./telephony/routes.js";
 import { WhatsAppCalls } from "./telephony/whatsapp-call.js";
 import { askStaffTool } from "./inbox/ask-staff.js";
 import { registerInboxRoutes } from "./inbox/routes.js";
+import { privateLogOptions, showConversationText } from "./log-privacy.js";
 import type { TextChannel } from "./config/prompt-text.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -38,10 +39,13 @@ const { config: configPath, mcp: mcpPath, knowledge: knowledgeDir } = paths;
 /** Knowledge up to this many characters goes into the prompt whole; more is searched. */
 const knowledgeInlineChars = Number(process.env.KNOWLEDGE_INLINE_CHARS ?? 12000);
 
+/** Set once the logger exists; Bedrock Guardrail blocks are logged through it. */
+let onGuardrail: () => void = () => {};
+
 function startupCheck() {
   try {
     const config = loadBusinessConfig(configPath);
-    const providers = createProviders();
+    const providers = createProviders(process.env, { onGuardrail: () => onGuardrail() });
     const mcp = loadMcpConfig(mcpPath);
     return { config, providers, mcp };
   } catch (err) {
@@ -59,8 +63,11 @@ const app = Fastify({
   logger: {
     level: process.env.LOG_LEVEL ?? "info",
     transport: process.stdout.isTTY ? { target: "pino-pretty", options: { ignore: "pid,hostname" } } : undefined,
+    ...privateLogOptions({ showText: showConversationText(process.env, Boolean(process.stdout.isTTY)) }),
   },
 });
+
+onGuardrail = () => app.log.warn("Bedrock guardrail blocked a reply; its blocked message was used instead");
 
 await app.register(fastifyWebsocket, { options: { maxPayload: 1 << 20 } });
 await app.register(fastifyStatic, { root: join(root, "public") });
@@ -92,6 +99,18 @@ const localOnly = ["127.0.0.1", "localhost", "::1"].includes(host);
 
 app.get("/health", async () => ({ ok: true, mcp: mcpHost?.servers.map((s) => ({ name: s.name, connected: s.connected, tools: s.tools })) }));
 
+function guardrailSummary(config: typeof initialConfig): string {
+  const g = config.guardrails;
+  const parts = [
+    g.self_harm.enabled && "self-harm",
+    g.emergency.length && `${g.emergency.length} emergency rule${g.emergency.length > 1 ? "s" : ""}`,
+    g.abuse.enabled && `abuse (ends at ${g.abuse.max_strikes})`,
+    g.never_say.length && `${g.never_say.length} never-say rule${g.never_say.length > 1 ? "s" : ""}`,
+    g.check_prices && "price check",
+  ].filter(Boolean);
+  return parts.length ? parts.join(", ") : "off";
+}
+
 /** Reload the business config on each call so edits apply without a restart. */
 function currentConfig(log: { warn(o: object, m?: string): void }) {
   try {
@@ -117,24 +136,33 @@ function createVoiceSession(options: { transport: Transport; context: CallContex
     ...(store && context.callerId ? [identifyCallerTool(store, { ...context, callerId: context.callerId })] : []),
     ...(store ? [askStaffTool(store, context)] : []),
   ];
+  const recorder = store?.recorder(
+    {
+      id: context.conversationId,
+      workspaceId: context.workspaceId,
+      callerId: context.callerId,
+      channel: context.channel,
+      business: config.business.name,
+      startedAt: new Date(),
+      providers: { stt: initialProviders.stt.id, llm: initialProviders.llm.id, tts: initialProviders.tts.id },
+    },
+    (err) => log.warn({ err }, "could not save the conversation"),
+  );
   return new VoiceSession({
     config,
     providers: initialProviders,
     logger: log,
+    // Guardrail flags land in the staff inbox once the conversation's row exists.
+    onFlag: store
+      ? (reason) =>
+          void recorder
+            ?.flush()
+            .then(() => store.setHandoff(context.conversationId, "requested", reason))
+            .catch((err: unknown) => log.warn({ err }, "could not flag the conversation"))
+      : undefined,
     tools: mcpHost?.tools.length || local.length ? new ToolGate(new ToolSet(mcpHost, local), Date.now, context) : undefined,
     knowledge: knowledge ? { base: knowledge, inline: knowledgeInline } : undefined,
-    recorder: store?.recorder(
-      {
-        id: context.conversationId,
-        workspaceId: context.workspaceId,
-        callerId: context.callerId,
-        channel: context.channel,
-        business: config.business.name,
-        startedAt: new Date(),
-        providers: { stt: initialProviders.stt.id, llm: initialProviders.llm.id, tts: initialProviders.tts.id },
-      },
-      (err) => log.warn({ err }, "could not save the conversation"),
-    ),
+    recorder,
     caller:
       store && context.callerId
         ? {
@@ -259,8 +287,23 @@ const whatsappCalls =
     : undefined;
 await registerMessagingRoutes(app, messaging, { env: process.env, log: app.log, onWhatsAppCall: whatsappCalls && ((event) => whatsappCalls.handle(event)) });
 const sweeper = setInterval(() => void messaging.sweep(), 60000);
+// RETENTION_DAYS: saved conversations older than this are deleted, at startup and then daily.
+const retentionDays = Number(process.env.RETENTION_DAYS ?? 0);
+const purge = async () => {
+  if (!store || !(retentionDays > 0)) return;
+  try {
+    const removed = await store.purge(retentionDays);
+    if (removed.conversations || removed.members) app.log.info({ ...removed, days: retentionDays }, "retention: old conversations deleted");
+  } catch (err) {
+    app.log.warn({ err }, "retention: could not delete old conversations");
+  }
+};
+await purge();
+const purger = setInterval(() => void purge(), 24 * 3600 * 1000);
+purger.unref();
 app.addHook("onClose", async () => {
   clearInterval(sweeper);
+  clearInterval(purger);
   await whatsappCalls?.close();
   await messaging.close(); // saves open conversations, so the store closes after it
   await store?.close();
@@ -290,6 +333,8 @@ console.log(
     `  Calls saved to: ${store ? (store.kind === "postgres" ? "Postgres (DATABASE_URL)" : "embedded Postgres in data/ (npm run calls to list)") : "nowhere (STORE=none)"}\n` +
     `  Messages: ${channels.length ? channels.join(", ") : "off (see docs/integrations.md)"}\n` +
     `  Staff inbox: ${inboxOn ? `http://${host === "0.0.0.0" ? "localhost" : host}:${port}/inbox` : store ? "off (set INBOX_PASSWORD, 12+ characters)" : "off (needs saved conversations)"}\n` +
+    `  Guardrails: ${guardrailSummary(initialConfig)}${process.env.BEDROCK_GUARDRAIL_ID ? `, Bedrock Guardrail ${process.env.BEDROCK_GUARDRAIL_ID}` : ""}\n` +
+    `  Privacy: ${retentionDays > 0 ? `conversations kept ${retentionDays} days` : "conversations kept until deleted (set RETENTION_DAYS)"}, conversation text in logs ${showConversationText(process.env, Boolean(process.stdout.isTTY)) ? "on" : "off"}\n` +
     `  Tools: ${mcpHost ? mcpHost.tools.map((t) => `${t.name} (${t.rule.policy})`).join(", ") || "none connected" : "none (no mcp.yaml)"}\n`,
 );
 

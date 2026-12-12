@@ -34,9 +34,14 @@ export function awsRegion(env: Env): string {
 
 const num = (v: string | undefined) => (v ? Number(v) : undefined);
 
-export function createProviders(env: Env = process.env): Providers {
+export interface ProviderHooks {
+  /** A Bedrock Guardrail replaced a reply with its blocked message. */
+  onGuardrail?: () => void;
+}
+
+export function createProviders(env: Env = process.env, hooks: ProviderHooks = {}): Providers {
   const chosen = choices(env);
-  return { stt: createSTT(chosen.stt, env), llm: withoutThinking(createLLM(chosen.llm, env)), tts: createTTS(chosen.tts, env) };
+  return { stt: createSTT(chosen.stt, env), llm: withoutThinking(createLLM(chosen.llm, env, hooks)), tts: createTTS(chosen.tts, env) };
 }
 
 function createSTT(kind: string, env: Env): STTProvider {
@@ -61,7 +66,7 @@ function createSTT(kind: string, env: Env): STTProvider {
   }
 }
 
-function createLLM(kind: string, env: Env): LLMProvider {
+function createLLM(kind: string, env: Env, hooks: ProviderHooks = {}): LLMProvider {
   switch (kind) {
     case "mock":
       return new MockLLM();
@@ -69,6 +74,10 @@ function createLLM(kind: string, env: Env): LLMProvider {
       return new BedrockLLM({
         region: env.BEDROCK_REGION || awsRegion(env),
         modelId: required(env, "BEDROCK_MODEL_ID", "a Bedrock model or inference profile ID enabled in your account"),
+        guardrail: env.BEDROCK_GUARDRAIL_ID
+          ? { id: env.BEDROCK_GUARDRAIL_ID, version: env.BEDROCK_GUARDRAIL_VERSION || "DRAFT" }
+          : undefined,
+        onGuardrail: hooks.onGuardrail,
       });
     case "openai-compatible":
       return new OpenAICompatibleLLM({

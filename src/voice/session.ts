@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { buildVoiceSystemPrompt, LANGUAGE_NAMES, sttLanguage, type BusinessConfig } from "../config/business.js";
 import { checkReply } from "../agent/guard.js";
+import { inspectInput, inspectReply, SafetyState } from "../agent/safety.js";
 import { KnowledgeBase } from "../knowledge/index.js";
 import type { ToolGate } from "../mcp/gate.js";
 import type { ChatMessage, PcmChunk, Providers, STTEvent, STTStream, ToolCall } from "../sdk/types.js";
@@ -11,7 +12,7 @@ import { detectLanguage, localized, type Localized } from "./language.js";
 import { SentenceChunker } from "./sentence-chunker.js";
 
 /** Why the agent hung up; sent to the browser and logged. */
-export type HangupReason = "silence" | "conversation finished" | "time limit";
+export type HangupReason = "silence" | "conversation finished" | "time limit" | "abuse";
 
 export const INPUT_SAMPLE_RATE = 16000;
 
@@ -144,6 +145,8 @@ export interface VoiceSessionOptions {
   caller?: { verified: boolean; recap: () => Promise<string | undefined> };
   /** The caller's number when the phone network or WhatsApp vouches for it, so tools can use it without asking. */
   callerNumber?: string;
+  /** Flags the conversation for staff (an emergency, a stopped reply, an abusive caller), with the reason. */
+  onFlag?: (reason: string) => void;
 }
 
 export class VoiceSession {
@@ -188,6 +191,8 @@ export class VoiceSession {
   private callTimer?: NodeJS.Timeout;
   private hardStopTimer?: NodeJS.Timeout;
   private timeUp = false;
+  private readonly safety = new SafetyState();
+  private readonly onFlag?: (reason: string) => void;
 
   constructor(options: VoiceSessionOptions) {
     this.config = options.config;
@@ -196,6 +201,7 @@ export class VoiceSession {
     this.log = options.logger;
     this.clearAckTimeoutMs = options.clearAckTimeoutMs ?? 1500;
     this.callerNumber = options.callerNumber;
+    this.onFlag = options.onFlag;
     this.maxCallMs = options.maxCallMs ?? this.config.voice.max_call_seconds * 1000;
     this.tools = options.tools?.hasTools ? options.tools : undefined;
     this.knowledge = options.knowledge;
@@ -383,8 +389,42 @@ export class VoiceSession {
     }
   }
 
-  /** The outcome guard for a complete reply: retry once with a correction, else a safe line. */
+  /** Every complete reply: the outcome guard, then the business's reply rules. */
   private async guardReply(text: string, turn: Turn, retry: () => Promise<string>): Promise<string> {
+    const reply = await this.guardClaims(text, turn, retry);
+    return this.checkSafety(reply, turn) ?? reply;
+  }
+
+  /**
+   * The business's reply rules (never_say, check_prices): undefined when the text may be said,
+   * otherwise the line to say instead (the conversation may be flagged for staff).
+   */
+  private checkSafety(text: string, turn: Turn): string | undefined {
+    const verdict = inspectReply(text, this.config.guardrails, () => this.replySources());
+    if (verdict.ok) return undefined;
+    turn.guarded = true;
+    this.log.warn({ turnId: turn.id, guardrail: verdict.rule, detail: verdict.detail }, "guardrail: reply stopped");
+    if (verdict.flag) this.flag(verdict.flag);
+    return this.line(verdict.reply);
+  }
+
+  /** What the model was given this call: where an amount it says must come from. */
+  private replySources(): string {
+    const tools = this.history.filter((m) => m.role === "tool").map((m) => m.content);
+    const knowledge = this.knowledge && !this.knowledge.inline ? this.knowledge.base.chunks.map((c) => c.text) : [];
+    return [this.systemPrompt, ...tools, ...knowledge].join("\n");
+  }
+
+  private flag(reason: string): void {
+    try {
+      this.onFlag?.(reason);
+    } catch (err) {
+      this.log.warn({ err }, "could not flag the conversation");
+    }
+  }
+
+  /** The outcome guard for a complete reply: retry once with a correction, else a safe line. */
+  private async guardClaims(text: string, turn: Turn, retry: () => Promise<string>): Promise<string> {
     const executions = this.tools?.executions ?? [];
     const verdict = checkReply(text, executions);
     if (verdict.ok) return text;
@@ -584,6 +624,20 @@ export class VoiceSession {
       this.history.push({ role: "user", content: input.userText });
       this.transport.sendJson({ type: "user_final", turnId: turn.id, text: input.userText, language: this.callerLanguage });
       this.log.info({ turnId: turn.id, text: input.userText }, "caller");
+      if (input.fixedText === undefined) {
+        // Checked in code before the model sees it: emergencies, self-harm, abuse get a fixed answer.
+        const verdict = inspectInput(input.userText, this.config.guardrails, this.safety);
+        if (verdict) {
+          this.log.warn({ turnId: turn.id, guardrail: verdict.kind, rule: "rule" in verdict ? verdict.rule : undefined }, "guardrail: caller input");
+          if (verdict.flag) this.flag(verdict.flag);
+          const end = verdict.kind === "abuse" && verdict.end;
+          input = { ...input, fixedText: this.line(verdict.reply), ...(end ? { after: "hangup" as const, hangupReason: "abuse" as const } : {}) };
+          turn.fixedText = input.fixedText;
+          turn.after = input.after;
+          turn.hangupReason = input.hangupReason;
+          turn.guarded = true;
+        }
+      }
     }
     this.setState("thinking");
 
@@ -627,6 +681,12 @@ export class VoiceSession {
             turn.guarded = true;
             this.log.warn({ turnId: turn.id, claim: verdict.claim }, "outcome guard: unbacked claim stopped");
             queue.push(this.line(this.config.voice.unverified_claim_reply));
+            return;
+          }
+          const safe = this.checkSafety(sentence, turn);
+          if (safe !== undefined) {
+            blocked = true;
+            queue.push(safe);
             return;
           }
           queue.push(sentence);

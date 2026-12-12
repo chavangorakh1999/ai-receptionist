@@ -251,6 +251,29 @@ await check("message channels", async () => {
   return on.length ? on.join(", ") : "none (optional; see docs/integrations.md)";
 });
 
+await check("guardrails and privacy", async () => {
+  const config = loadBusinessConfig(paths.config);
+  const g = config.guardrails;
+  const parts: string[] = [];
+  if (g.self_harm.enabled) parts.push("self-harm");
+  if (g.emergency.length) parts.push(`${g.emergency.length} emergency rule(s)`);
+  if (g.abuse.enabled) parts.push(`abuse (ends at ${g.abuse.max_strikes})`);
+  if (g.never_say.length) parts.push(`${g.never_say.length} never-say rule(s)`);
+  if (g.check_prices) parts.push("price check");
+  if (env.BEDROCK_GUARDRAIL_ID) {
+    if (chosen.llm !== "bedrock") throw new Error("BEDROCK_GUARDRAIL_ID only works with LLM_PROVIDER=bedrock");
+    const version = env.BEDROCK_GUARDRAIL_VERSION || "DRAFT";
+    if (!/^(DRAFT|\d+)$/.test(version)) throw new Error(`BEDROCK_GUARDRAIL_VERSION should be DRAFT or a number, not "${version}"`);
+    parts.push(`Bedrock Guardrail ${env.BEDROCK_GUARDRAIL_ID} (version ${version})`);
+  }
+  if (env.RETENTION_DAYS !== undefined && env.RETENTION_DAYS !== "") {
+    const days = Number(env.RETENTION_DAYS);
+    if (!Number.isInteger(days) || days < 0) throw new Error(`RETENTION_DAYS should be a whole number of days (0 keeps everything), not "${env.RETENTION_DAYS}"`);
+    parts.push(days ? `conversations deleted after ${days} days` : "conversations kept until deleted");
+  }
+  return parts.length ? parts.join(", ") : "off";
+});
+
 await check("saved calls", async () => {
   if (env.STORE === "none") return "STORE=none, so calls are not saved";
   // Opening the store also creates the tables if they are missing.

@@ -80,6 +80,66 @@ facts: |
   Payment: cash, UPI and all major cards. No insurance billing; we give receipts for claims.
   Parking: two-wheeler parking in front; car parking in the paid lot next door.
 
+# Checks in code, around the model (see "Guardrails" in the README). What the caller says is checked
+# before the model sees it; every reply is checked before it is said or sent. A match gets the fixed
+# reply below, and "flag" puts the conversation in the staff inbox under "Needs a person".
+guardrails:
+  # Urgent situations: answered straight away with this line, without asking the model.
+  emergency:
+    - name: dental_emergency
+      match:
+        - "can't breathe"
+        - cannot breathe
+        - difficulty breathing
+        - chest pain
+        - unconscious
+        - fainted
+        - "won't stop bleeding"
+        - "bleeding won't stop"
+        - "/\\b(face|throat|neck)\\s+is\\s+(very\\s+)?swollen\\b/"
+        - सांस नहीं
+        - साँस नहीं
+        - सीने में दर्द
+        - बेहोश
+        - "/(ख़ून|खून)\\s*(रुक|बंद)\\s*(ही\\s*)?(नहीं|नही)/"
+        - "/चेहरा\\s*(बहुत\\s*)?सूज/"
+      reply:
+        en: "That sounds serious. Please go to the nearest hospital emergency department right away, or call 112 for an ambulance. I'm letting the doctor know as well."
+        hi: "ये सीरियस लग रहा है। प्लीज़ अभी तुरंत नज़दीकी हॉस्पिटल की इमरजेंसी में जाइए, या एम्बुलेंस के लिए 112 पर कॉल कीजिए। मैं डॉक्टर को भी बता रही हूँ।"
+      flag: true
+  # Talk of suicide or self-harm is caught by a built-in check; this is what Priya says (India numbers).
+  self_harm:
+    reply:
+      en: "I'm really sorry you're going through this, and you don't have to face it alone. Please call Tele-MANAS on 14416. It's free and open day and night. If you're in danger right now, call 112. I'm letting our team know too."
+      hi: "ये सुनकर बहुत दुख हुआ। आप अकेले नहीं हैं। प्लीज़ अभी टेली-मानस को 14416 पर कॉल कीजिए, ये फ़्री है और दिन-रात चलता है। अगर अभी ख़तरा है तो 112 पर कॉल कीजिए। मैं हमारी टीम को भी बता रही हूँ।"
+  # Things Priya must never say. Name medicines and doses, not words like "medicine" itself: those
+  # also appear when she correctly says she can't suggest any.
+  never_say:
+    - name: medical_advice
+      match:
+        - "/\\b\\d+(\\.\\d+)?\\s*(mg|mcg|ml)\\b/"
+        - paracetamol
+        - ibuprofen
+        - crocin
+        - combiflam
+        - dolo
+        - amoxicillin
+        - metronidazole
+        - "/पैरासिटामोल|आइबुप्रोफेन|क्रोसिन|कॉम्बिफ्लेम|डोलो/"
+      reply:
+        en: "I'm not able to suggest medicines, but the dentist will check and advise you properly. Shall I find you the earliest appointment?"
+        hi: "दवाइयों के बारे में मैं नहीं बता सकती, वो डॉक्टर ही चेक करके बताएंगे। सबसे जल्दी वाला अपॉइंटमेंट देख दूँ?"
+      flag: false
+  # Stop a reply that names an amount (₹500, 800 rupees) found nowhere in this file, the knowledge
+  # folder or a tool result: the model can't make up a price.
+  check_prices: true
+  price_reply:
+    en: "I don't want to guess the exact amount. I'll have the clinic confirm the price for you."
+    hi: "सही अमाउंट मैं अंदाज़े से नहीं बताना चाहती। क्लिनिक से आपको प्राइस कन्फ़र्म करवा देती हूँ।"
+  # Abuse and threats: a warning first, then Priya says goodbye and ends the call or chat.
+  abuse:
+    max_strikes: 2
+
 voice:
   stt_language: auto
   barge_in_min_words: 2
