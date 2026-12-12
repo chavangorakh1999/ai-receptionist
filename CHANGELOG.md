@@ -5,6 +5,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ## Unreleased
 
 ### Added
+- Guardrails in code: a built-in self-harm check and your own emergency rules answer with a fixed line before the model sees the message, and flag the conversation for staff; abusive callers get a warning, then the call is hung up or the chat ended; replies are checked against `guardrails.never_say` and, with `check_prices`, for amounts nobody gave the model.
+- Amazon Bedrock Guardrails on every reply with `BEDROCK_GUARDRAIL_ID`.
+- Privacy: phone numbers masked in logs, conversation text logged only with `LOG_CONVERSATION_TEXT`, and `RETENTION_DAYS` to delete old conversations.
 - Each language speaks like itself: its own reactions, pause words, thinking sounds, "let me check" lines and example sentences written natively (English, Hindi, Marathi), instead of English ones translated.
 - Staff inbox at `/inbox` (password sign-in): every conversation live, an `ask_staff` tool that flags conversations needing a person, and take over / reply / hand back on WhatsApp, SMS and chat.
 - WhatsApp voice calls (Cloud API Calling): customer-started calls are answered over WebRTC with Opus audio, free on WhatsApp's side, with a WhatsApp message after missed calls. Runs alongside Twilio phone calls.

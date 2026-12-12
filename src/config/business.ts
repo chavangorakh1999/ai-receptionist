@@ -1,3 +1,4 @@
+import { DEFAULT_ABUSE_GOODBYE, DEFAULT_ABUSE_WARNING, DEFAULT_SELF_HARM_REPLY, patternProblem } from "../agent/safety-patterns.js";
 import { DEFAULT_CHECKING_PHRASES, DEFAULT_THINKING_FILLERS, speechStyleLines } from "./speech-style.js";
 import { CHECK_MARKER, END_CALL_MARKER } from "../voice/end-call.js";
 import { readFileSync } from "node:fs";
@@ -6,6 +7,28 @@ import { z } from "zod";
 
 /** One line for every language, or a natural version per language: { en: "...", hi: "..." }. */
 const localizedText = z.union([z.string().min(1), z.record(z.string(), z.string().min(1))]);
+
+/**
+ * A guardrail rule. `match`: words or phrases (any language, case and spacing ignored, whole words),
+ * or a regular expression written between slashes: "/\\d+\\s*mg/".
+ */
+const safetyRule = z.object({
+  name: z.string().min(1),
+  match: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .superRefine((pattern, ctx) => {
+          const problem = patternProblem(pattern);
+          if (problem) ctx.addIssue({ code: "custom", message: problem });
+        }),
+    )
+    .min(1),
+  reply: localizedText,
+  /** Flag the conversation in the staff inbox. */
+  flag: z.boolean().default(true),
+});
 
 const BusinessSchema = z.object({
   version: z.literal(1),
@@ -106,6 +129,56 @@ const BusinessSchema = z.object({
     }),
   /** Short facts (prices, policies). Longer documents go in the knowledge folder. */
   facts: z.string().default(""),
+  /**
+   * Checks in code, around the model: what the caller said is checked before the model sees it,
+   * and every reply before it is said or sent. Deterministic, so they hold even when the model slips.
+   */
+  guardrails: z
+    .object({
+      /** Things the receptionist must never say (dosages, legal advice, competitor names...). */
+      never_say: z.array(safetyRule).default([]),
+      /** Block a reply that names an amount (₹500, Rs 1,200) found nowhere in facts, knowledge, instructions or tool results. */
+      check_prices: z.boolean().default(false),
+      /** Said instead of a reply with an amount nobody gave it. */
+      price_reply: localizedText.default({
+        en: "Let me not guess the exact amount. I'll have our staff confirm the price for you.",
+        hi: "सही अमाउंट मैं अंदाज़े से नहीं बताना चाहती। स्टाफ़ आपको प्राइस कन्फ़र्म कर देगा।",
+      }),
+      /** Urgent situations the caller describes: answered with a fixed line, without the model, and flagged. */
+      emergency: z.array(safetyRule).default([]),
+      /** Built-in check for talk of suicide or self-harm (English, Hindi, Marathi, romanized). */
+      self_harm: z
+        .object({
+          enabled: z.boolean().default(true),
+          reply: localizedText.default(DEFAULT_SELF_HARM_REPLY),
+        })
+        .default({ enabled: true, reply: DEFAULT_SELF_HARM_REPLY }),
+      /** Abuse and threats: a warning first, then the call or chat is ended. */
+      abuse: z
+        .object({
+          enabled: z.boolean().default(true),
+          /** Ended at this many abusive messages (the ones before get a warning). */
+          max_strikes: z.number().int().min(1).default(2),
+          /** More words or phrases to count as abuse, on top of the built-in English and Hindi list. */
+          words: z.array(z.string().min(1)).default([]),
+          /** Text channels: after the goodbye, messages from that sender are ignored for this long. */
+          block_minutes: z.number().int().min(0).default(60),
+          warning: localizedText.default(DEFAULT_ABUSE_WARNING),
+          goodbye: localizedText.default(DEFAULT_ABUSE_GOODBYE),
+        })
+        .default({ enabled: true, max_strikes: 2, words: [], block_minutes: 60, warning: DEFAULT_ABUSE_WARNING, goodbye: DEFAULT_ABUSE_GOODBYE }),
+    })
+    .default({
+      never_say: [],
+      check_prices: false,
+      price_reply: {
+        en: "Let me not guess the exact amount. I'll have our staff confirm the price for you.",
+        hi: "सही अमाउंट मैं अंदाज़े से नहीं बताना चाहती। स्टाफ़ आपको प्राइस कन्फ़र्म कर देगा।",
+      },
+      emergency: [],
+      self_harm: { enabled: true, reply: DEFAULT_SELF_HARM_REPLY },
+      abuse: { enabled: true, max_strikes: 2, words: [], block_minutes: 60, warning: DEFAULT_ABUSE_WARNING, goodbye: DEFAULT_ABUSE_GOODBYE },
+    }),
   voice: z
     .object({
       /** "auto" picks "multi" when several languages are configured. */

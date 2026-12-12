@@ -14,6 +14,7 @@ An open-source, self-hosted AI receptionist for any business. It answers in a na
 - **Speaks like your callers:** replies in the language they're speaking (English, Hindi and more), in everyday speech rather than translation.
 - **Any business, one folder:** describe your business and write your own instructions in `business/`; nothing in the code is tied to one trade.
 - **Does real work, safely:** your calendar, CRM or ordering system as MCP tools, behind a policy engine. Bookings and other changes are read back and run only after the caller says yes, and the agent can't claim something was done unless a tool did it.
+- **Guardrails in code:** emergencies and talk of self-harm get a fixed, safe answer without asking the model; abusive callers are warned, then the call or chat ends; replies are checked against your never-say list and for made-up prices; Amazon Bedrock Guardrails plug in with one setting. Phone numbers are masked in logs, and old conversations can be deleted automatically.
 - **Answers from your documents:** price lists, menus, policies and FAQs in a knowledge folder.
 - **Knows returning callers:** callers are identified by phone number across calls and messages, with several people per number, and the agent gets notes from earlier conversations.
 - **Staff inbox:** every conversation live in one page at `/inbox`; the agent flags the ones that need a person, and staff can take over a WhatsApp, SMS or chat conversation, reply and hand it back.
@@ -158,6 +159,25 @@ Set `INBOX_PASSWORD` in `.env` (a long one: it guards every conversation) and op
 
 Replies need a way to send on each channel: the WhatsApp Cloud API keys (or Twilio with `TWILIO_WHATSAPP_NUMBER`), Twilio with `TWILIO_PHONE_NUMBER` for SMS, and `MESSAGES_WEBHOOK_URL` for your own chat. See [docs/integrations.md](docs/integrations.md#staff-inbox).
 
+## Guardrails
+
+The model is told the rules in its prompt, but prompts can be talked around. These checks run in code, around the model, so they hold even when it slips. Set them in `guardrails:` in `business.yaml` (the sample clinic has an example of each).
+
+| Check | When | What happens |
+|---|---|---|
+| **Self-harm** (built in) | Before the model sees the message | Talk of suicide or self-harm in English, Hindi (both scripts) or Marathi gets a fixed, caring reply with where to get help, and the conversation is flagged for staff. Add your country's helpline in `guardrails.self_harm.reply` (the sample uses India's Tele-MANAS, 14416, and 112). |
+| **Emergencies** (`emergency:`) | Before the model | Your list of urgent situations ("can't breathe", "बेहोश"…) gets your fixed line straight away, and a staff flag. |
+| **Abuse** (built in) | Before the model | Profanity, slurs and threats (English and Hindi, plus your own `words:`): a warning first, then at `max_strikes` a goodbye and the call is hung up, or the chat ended and the sender ignored for `block_minutes`. |
+| **Never say** (`never_say:`) | Every reply, before it is spoken or sent | A reply that matches (medicine names, doses, competitor names, legal advice…) is replaced by your safe line. Name the specific things, not words like "medicine" that also appear when the agent correctly refuses. |
+| **Prices** (`check_prices: true`) | Every reply | A reply naming an amount (₹500, 800 rupees, ५०० रुपये) found nowhere in your facts, instructions, knowledge or a tool result is replaced with `price_reply`, and flagged. Amounts spoken in words aren't checked. |
+| **Outcome guard** (always on) | Every reply | No "it's booked" unless a tool really did it. |
+
+Patterns are words or phrases (whole words in any script, case and spacing ignored) or regular expressions between slashes: `"/\\b\\d+\\s*mg\\b/"`. Flags show up under **Needs a person** in the [staff inbox](#staff-inbox). Staying on topic is handled by the prompt, not by a code check: a caller who chats about the weather gets a polite steer back.
+
+**Amazon Bedrock Guardrails** add content filters (hate, insults, sexual, violence, prompt attacks), denied topics and word filters on Bedrock's side. Create one in the Bedrock console and set `BEDROCK_GUARDRAIL_ID` (and `BEDROCK_GUARDRAIL_VERSION`, default `DRAFT`). Each reply is checked before it is spoken, and a blocked one is replaced with the guardrail's own "blocked" message, so write that message the way your receptionist talks. If you add the sensitive-information filter, set phone numbers and names to *mask* or leave them out: blocking them stops bookings, which need both. Bedrock charges for guardrail checks.
+
+**Personal data:** phone numbers in logs are masked to their last four digits, and secret headers are hidden. What callers and the agent said is logged only when `LOG_CONVERSATION_TEXT=on` (on by default only when running in a terminal); the full transcript stays in the database. Set `RETENTION_DAYS=90` (for example) to delete conversations with no activity for that long, and the names of people not heard from since, at startup and then daily.
+
 ## Callers and simultaneous calls
 
 Any number of calls can run at once, and each is its own conversation: its own history, its own tool confirmations and limits, its own cached tool results and its own saved record. One caller can never confirm, see or hear anything from another caller's call.
@@ -210,7 +230,7 @@ Browser speakers ◀─(16–24 kHz PCM over WebSocket)┘
 | `src/plugins/` | AWS Transcribe, Bedrock and Polly; Deepgram, OpenAI-compatible LLM, ElevenLabs, OpenAI TTS; mocks |
 | `src/config/business.ts` | `business.yaml` schema and the voice system prompt |
 | `src/mcp/` | MCP host, the tool policy engine (`gate.ts`) and built-in tools |
-| `src/agent/` | Outcome guard and notes on returning callers |
+| `src/agent/` | Outcome guard, guardrails (emergency, self-harm, abuse, never-say, prices) and notes on returning callers |
 | `src/knowledge/` | Knowledge folder loading and search |
 | `src/identity/` | Phone numbers as caller ids, and members per number |
 | `src/messaging/` | Text conversations, and the WhatsApp, Twilio and messages API webhooks |
@@ -231,7 +251,7 @@ Run it on anything that keeps one Node.js process running and supports WebSocket
 ## Responsible use
 
 - **Tell callers they're talking to an AI.** `agent.disclose_ai` is on by default; check what the law requires where you operate.
-- **Conversations are personal data.** Transcripts and caller numbers are saved (`STORE=none` turns that off). Tell callers, keep only what you need, and follow your local privacy law (for example India's DPDP Act or the GDPR).
+- **Conversations are personal data.** Transcripts and caller numbers are saved (`STORE=none` turns that off). Tell callers, keep only what you need (`RETENTION_DAYS`), and follow your local privacy law (for example India's DPDP Act or the GDPR).
 - **It can make mistakes.** Keep a person reachable, keep anything risky behind `confirm` or `deny` in `mcp.yaml`, and don't use it for emergencies or medical, legal or financial advice. The sample business sends emergencies to a hospital.
 - Speech, LLM and voice providers process the audio and text under their own terms, and charge for it.
 

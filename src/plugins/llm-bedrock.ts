@@ -18,6 +18,13 @@ export interface BedrockOptions {
   region: string;
   /** A model ID or inference profile ID enabled in your account, e.g. an Amazon Nova or Claude model. */
   modelId: string;
+  /**
+   * An Amazon Bedrock Guardrail (content filters, denied topics, word filters) applied to every reply.
+   * Bedrock replaces a blocked reply with the guardrail's own "blocked" message.
+   */
+  guardrail?: { id: string; version: string };
+  /** Told when a guardrail stopped a reply. */
+  onGuardrail?: () => void;
   /** For tests. */
   client?: SendOnly;
 }
@@ -92,6 +99,14 @@ export class BedrockLLM implements LLMProvider {
         system: conversation.system,
         messages: conversation.messages,
         inferenceConfig: { maxTokens, temperature },
+        guardrailConfig: this.options.guardrail
+          ? {
+              guardrailIdentifier: this.options.guardrail.id,
+              guardrailVersion: this.options.guardrail.version,
+              // Check each piece before it is spoken, not after.
+              streamProcessingMode: "sync",
+            }
+          : undefined,
         // Converse needs the tool list whenever the history contains tool blocks.
         toolConfig: usesTools
           ? {
@@ -123,6 +138,10 @@ export class BedrockLLM implements LLMProvider {
       }
       if (delta?.delta?.text) {
         yield delta.delta.text;
+        continue;
+      }
+      if (event.messageStop?.stopReason === "guardrail_intervened") {
+        this.options.onGuardrail?.();
         continue;
       }
       const stop = event.contentBlockStop;

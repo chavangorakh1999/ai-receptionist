@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { callerNotes } from "../agent/caller-context.js";
 import { checkReply } from "../agent/guard.js";
+import { inspectInput, inspectReply, SafetyState } from "../agent/safety.js";
 import { type BusinessConfig, LANGUAGE_NAMES } from "../config/business.js";
 import { buildMessageSystemPrompt, type TextChannel } from "../config/prompt-text.js";
 import { phoneCallerId } from "../identity/phone.js";
@@ -69,6 +70,7 @@ interface Conversation {
   turn: number;
   lastAt: number;
   language: string;
+  safety: SafetyState;
 }
 
 const MAX_TEXT = 2000;
@@ -84,6 +86,8 @@ export class MessagingService {
   /** One message at a time per sender, so replies come in order and history stays consistent. */
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly recent = new Map<string, number[]>();
+  /** Senders whose conversation was ended for abuse: ignored until this time. */
+  private readonly blocked = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(private readonly options: MessagingOptions) {
@@ -105,6 +109,14 @@ export class MessagingService {
     if (!this.allow(callerId)) {
       this.options.log.warn({ caller: callerId }, "message ignored: rate limit");
       return undefined;
+    }
+    const until = this.blocked.get(callerId);
+    if (until !== undefined) {
+      if (this.now() < until) {
+        this.options.log.info({ caller: callerId }, "message ignored: ended for abuse");
+        return undefined;
+      }
+      this.blocked.delete(callerId);
     }
     return this.withLock(callerId, () => this.reply(message, text));
   }
@@ -317,6 +329,7 @@ export class MessagingService {
       turn: 0,
       lastAt: this.now(),
       language: config.agent.languages[0] ?? "en",
+      safety: new SafetyState(),
     };
     this.open.set(who.callerId, c);
     this.options.log.info({ conversation: id, caller: who.callerId, channel: message.channel }, "conversation started");
@@ -339,6 +352,21 @@ export class MessagingService {
     c.language = detectLanguage(text, config.agent.languages) ?? c.language;
     c.history.push({ role: "user", content: text });
     const tools: MessageReply["tools"] = [];
+    // Checked in code before the model sees it: emergencies, self-harm, abuse get a fixed answer.
+    const verdict = inspectInput(text, config.guardrails, c.safety);
+    if (verdict) {
+      this.options.log.warn({ conversation: c.id, guardrail: verdict.kind, rule: "rule" in verdict ? verdict.rule : undefined }, "guardrail: message");
+      const fixed = localized(verdict.reply, c.language, fallback);
+      c.history.push({ role: "assistant", content: fixed });
+      c.recorder?.save(c.history, c.gate?.executions ?? [], c.language);
+      if (verdict.flag) await this.flag(c, verdict.flag);
+      if (verdict.kind === "abuse" && verdict.end) {
+        const minutes = config.guardrails.abuse.block_minutes;
+        if (minutes > 0) this.blocked.set(c.context.callerId!, this.now() + minutes * 60000);
+        await this.finish(c.context.callerId!, c, "abuse");
+      }
+      return { conversationId: c.id, text: fixed, tools };
+    }
     let reply: string;
     try {
       reply = await this.generate(config, c, text, tools);
@@ -386,7 +414,7 @@ export class MessagingService {
 
     for (let round = 0; ; round++) {
       const { words, calls } = await ask();
-      if (!calls.length) return this.guard(config, c, words, ask);
+      if (!calls.length) return this.safe(config, c, await this.guard(config, c, words, ask), system);
       // Tool round: run each call through the policy engine, in order.
       const overLimit = !gate || round >= gate.maxRounds;
       const results: ChatMessage[] = [];
@@ -405,9 +433,37 @@ export class MessagingService {
       if (confirmText) return confirmText;
       if (overLimit) {
         const final = await ask([{ role: "system", content: "No more tool calls now. Answer with what you have." }]);
-        return this.guard(config, c, final.words, ask);
+        return this.safe(config, c, await this.guard(config, c, final.words, ask), system);
       }
     }
+  }
+
+  /** Flags the conversation in the staff inbox (once it is saved, so the flag lands on its row). */
+  private async flag(c: Conversation, reason: string): Promise<void> {
+    if (!c.handoff) c.handoff = "requested";
+    const { store } = this.options;
+    if (!store) return;
+    try {
+      await c.recorder?.flush();
+      await store.setHandoff(c.id, c.handoff, reason);
+    } catch (err) {
+      this.options.log.warn({ err, conversation: c.id }, "could not flag the conversation");
+    }
+  }
+
+  /** The business's reply rules (never_say, check_prices) on a reply that passed the outcome guard. */
+  private async safe(config: BusinessConfig, c: Conversation, words: string, system: string): Promise<string> {
+    const verdict = inspectReply(words, config.guardrails, () =>
+      [
+        system,
+        ...c.history.filter((m) => m.role === "tool").map((m) => m.content),
+        ...(this.options.knowledge && !this.options.knowledge.inline ? this.options.knowledge.base.chunks.map((k) => k.text) : []),
+      ].join("\n"),
+    );
+    if (verdict.ok) return words;
+    this.options.log.warn({ conversation: c.id, guardrail: verdict.rule, detail: verdict.detail }, "guardrail: reply stopped");
+    if (verdict.flag) await this.flag(c, verdict.flag);
+    return localized(verdict.reply, c.language, config.agent.languages[0] ?? "en");
   }
 
   /** The outcome guard: no "it's booked" unless a tool really did it. One retry, then a safe line. */

@@ -237,6 +237,21 @@ export class ConversationStore {
     this.changed(id);
   }
 
+  /**
+   * Retention: deletes conversations with no activity for `days` days (their messages and tool runs
+   * go with them) and the people known by name who haven't been in touch since.
+   */
+  async purge(days: number, now = new Date()): Promise<{ conversations: number; members: number }> {
+    const cutoff = new Date(now.getTime() - days * 86400000).toISOString();
+    const conversations = await this.sql.query<{ id: string }>(
+      "delete from conversations where coalesce(ended_at, updated_at, started_at) < $1 returning id",
+      [cutoff],
+    );
+    const members = await this.sql.query<{ id: string }>("delete from members where last_seen_at < $1 returning id", [cutoff]);
+    for (const { id } of conversations.rows) this.changed(id);
+    return { conversations: conversations.rows.length, members: members.rows.length };
+  }
+
   async end(id: string, reason: string, endedAt = new Date()): Promise<void> {
     await this.sql.query("update conversations set ended_at = $2, end_reason = $3, updated_at = $2 where id = $1 and ended_at is null", [
       id,
